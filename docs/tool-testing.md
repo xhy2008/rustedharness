@@ -374,12 +374,39 @@ MiniCPM5-2B（Q8_0，P104）实测：**11/13 通过，约 100 秒**，`glob` / `
    现在从错误体里取出 `message`，显示成 `HTTP 400: request (8289 tokens) exceeds the
    available context size (8192 tokens), try increasing it`（`provider::readable_error`）。
 
-5. **锚点本身模型能读对，是 patch 造不出来**。`read` 打印 `3#VB|const LIMIT: usize = 42;`，
+5. **小模型在语法约束下会把字段"省掉"**。llama.cpp（vLLM / Ollama 同理）在给出 `tools`
+   时会用 schema 构造 JSON 语法约束解码：schema 里只有 `op` 是必填，于是模型写出
+   `{"op":"replace_text","pos":"2#TK"}` 就合法地结束了——`lines`/`newText` 根本不会出现。
+   同一个请求走 `/completions`（不套语法）时，模型输出的是**完整**的
+   `{"op":"replace_text","oldText":"beta","newText":"BETA"}`。也就是说：报错不是模型
+   不知道，而是 schema 没逼它写。修法试过两种，结论写在下面。
+
+6. **锚点本身模型能读对，是 patch 造不出来**。`read` 打印 `3#VB|const LIMIT: usize = 42;`，
    2B 模型能把 `3#VB` 原样放进 `pos`——这部分工作正常；它做不到的是同一个 edit 里再给出
    `lines[]`，于是会把 4 个"半个补丁"塞进同一个 `edits` 数组，被
    "replace_text must be the only edit"（新措辞）拒掉。这是模型能力问题，锚点链路由
    `tool-test.py` 的 7 条用例覆盖。顺手把 `replace_text` 两个字段都缺时的报错改成
    "requires oldText and newText"，一次说清。
+
+### 试过但没有采用的修法：每个 op 一个 `oneOf` 分支
+
+把 `edits[]` 的元素从"7 个可选字段的对象"改成"每个 op 一个分支，各自 `required`"：
+
+```json
+"items": {"oneOf": [
+  {"required": ["op", "pos", "lines"], "properties": {"op": {"enum": ["replace"]}, ...}},
+  {"required": ["op", "pos"],          "properties": {"op": {"enum": ["delete"]}, ...}},
+  {"required": ["op", "oldText", "newText"], "properties": {"op": {"enum": ["replace_text"]}, ...}}
+]}
+```
+
+`replace_text` 的调用立刻变完整（2B 和 9B 都能给出 `oldText` + `newText`），代价是
+**语法会挑最短的分支**：两个模型都开始选 `delete`（只要 `op` + `pos`），并且在真机上
+`notes.txt` 被删空、`src/main.rs` 少了两行。让"改成"变成了"删掉"，这是比报错更糟的
+结果，所以这个 schema **回退了**。
+
+结论：`delete` 这种"字段最少"的分支对贪心的小模型是诱饵。宁可保留扁平 schema 让调用
+被 `E_INVALID_PATCH` 拒绝（**文件不动**），也不要让它用错误的 op 成功。
 
 顺带确认不是 bug 的：`cache_hit_pct` 显示 99% 是真的，llama.cpp 会跨请求复用前缀缓存
 （同一个系统提示 + 工具 schema 约 4k token）。

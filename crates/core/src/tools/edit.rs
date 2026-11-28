@@ -35,9 +35,8 @@ pub struct EditOpArgs {
     /// Substring for op=replace_text. Must be unique unless `all` is set.
     #[serde(rename = "oldText")]
     pub old_text: Option<String>,
-    /// Required for op=replace_text: pass `""` to delete the matched text.
-    /// A missing field would otherwise mean "delete", so a model that
-    /// misspells the key would silently remove content and be told it worked.
+    /// The replacement text for op=replace_text. Required; pass `""` to delete
+    /// the matched text.
     #[serde(rename = "newText")]
     pub new_text: Option<String>,
     /// op=replace_text only: replace every occurrence instead of requiring a
@@ -89,7 +88,20 @@ impl Tool for EditTool {
     }
 
     fn schema(&self) -> Value {
-        schema_of::<EditArgs>()
+        let mut schema = schema_of::<EditArgs>();
+        // `pos`/`end` are `Value`s because they accept `12` or `"12#AB"`, and a
+        // `Value` has no `type` in the schema. A model reading an untyped field
+        // guesses; say it is a string (the parser still accepts a number).
+        for field in ["pos", "end"] {
+            if let Some(node) = schema.pointer_mut(&format!(
+                "/properties/files/items/properties/edits/items/properties/{field}"
+            )) {
+                if node.get("type").is_none() {
+                    node["type"] = json!("string");
+                }
+            }
+        }
+        schema
     }
 
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {

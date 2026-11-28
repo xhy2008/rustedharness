@@ -285,14 +285,63 @@ pub async fn append_diagnostics(
 }
 
 /// Convert a schemars schema into the JSON Schema accepted by function tools.
+/// JSON schema a model reads, not a validator's. `$defs`/`$ref` is resolved
+/// here: a provider hands the parameters to a language model, which has to
+/// write one argument object, and OpenAI's strict tool mode rejects `$ref`
+/// outright.
 pub fn schema_of<T: schemars::JsonSchema>() -> Value {
     let mut schema = serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Value::Null);
+    inline_refs(&mut schema);
     if let Some(object) = schema.as_object_mut() {
         object.remove("$schema");
         object.remove("title");
         object.insert("additionalProperties".into(), Value::Bool(false));
     }
     schema
+}
+
+fn inline_refs(schema: &mut Value) {
+    let defs = schema.get("$defs").cloned().unwrap_or(Value::Null);
+    resolve(schema, &defs);
+    if let Some(object) = schema.as_object_mut() {
+        object.remove("$defs");
+    }
+}
+
+/// Replace every `{"$ref": "#/$defs/Name"}` with the definition itself.
+/// `depth` stops a self-referential schema from looping forever.
+fn resolve(value: &mut Value, defs: &Value) {
+    fn walk(value: &mut Value, defs: &Value, depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        if let Some(name) = value
+            .get("$ref")
+            .and_then(Value::as_str)
+            .and_then(|reference| reference.rsplit('/').next())
+            .map(str::to_string)
+        {
+            if let Some(target) = defs.get(&name) {
+                *value = target.clone();
+                walk(value, defs, depth + 1);
+                return;
+            }
+        }
+        match value {
+            Value::Object(map) => {
+                for child in map.values_mut() {
+                    walk(child, defs, depth + 1);
+                }
+            }
+            Value::Array(items) => {
+                for child in items {
+                    walk(child, defs, depth + 1);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(value, defs, 0);
 }
 
 pub fn parse_args<T: serde::de::DeserializeOwned + schemars::JsonSchema>(args: Value) -> Result<T> {
@@ -307,6 +356,7 @@ pub fn parse_args<T: serde::de::DeserializeOwned + schemars::JsonSchema>(args: V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn noop_tracker_counts_consecutive_identical_patches() {
@@ -317,6 +367,30 @@ mod tests {
         assert_eq!(t.record("f", "b"), 1);
         t.reset("f");
         assert_eq!(t.record("f", "b"), 1);
+    }
+
+    /// Providers receive the schema as the model's instructions, and OpenAI's
+    /// strict tool mode rejects `$ref` outright: the definitions are inlined.
+    #[test]
+    fn schema_definitions_are_inlined() {
+        let schema = crate::tools::edit::EditTool.schema();
+        assert!(!schema.to_string().contains("$defs"));
+        assert!(!schema.to_string().contains("$ref"));
+        // The nesting has to survive inlining, not disappear.
+        let edits = schema
+            .pointer("/properties/files/items/properties/edits/items")
+            .expect("files[].edits is still described");
+        assert_eq!(edits["type"], "object");
+        for field in ["op", "pos", "end", "lines", "oldText", "newText", "all"] {
+            assert!(
+                edits["properties"].get(field).is_some(),
+                "missing {field} in {edits}"
+            );
+        }
+        assert_eq!(edits["required"], json!(["op"]));
+        // `Value` fields would otherwise carry no type at all.
+        assert_eq!(edits["properties"]["pos"]["type"], "string");
+        assert_eq!(edits["properties"]["end"]["type"], "string");
     }
 
     #[test]
