@@ -124,8 +124,9 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | 缓存 | 同回合第二次 | `cache_hit=true` | 每次都重新抓取 |
 | 单行超长 | max_bytes 截断单行 | `[line truncated at max_bytes]` | 整行 400 KB 直接返回，`max_bytes` 形同虚设（曾经的 bug） |
 
-`cache_ttl`、`use_compact_model=false` 分别由"缓存"与"URL 读成 markdown"覆盖；
-`cache_ttl` 的**过期**难以在一个回合内验证，见第 8 节。
+`prompt` 是唯一的 URL 提炼开关：给了就用 compact 模型回答它，不给就返回 markdown。
+原先还有 `use_compact_model` 和 `cache_ttl` 两个参数，它们是死参数——前者只在同时给了
+`prompt` 时才生效（等于"给了问题但别答"），后者没人传过（缓存固定 900 秒）——已删除。
 
 ### 5.2 `write`（6）
 
@@ -323,7 +324,7 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | `lsp install` / `restart` 的下载流程 | 会真的联网下载 | 手动 `rustedharness run --json` 观察 `download_consent`；拒绝路径会得到 `E_LSP_CONSENT_DECLINED` |
 | `E_IO`（追加到非 UTF-8 文件） | 需要构造只读/非 UTF-8 目标，跨平台不稳 | 手动：`printf '\xff' > f` 后 `write` 追加 |
 | `E_NOOP_LOOP` | 需要同一文件连续三次相同补丁 | 手动两轮对话，或加一条多回合用例 |
-| URL 缓存的 `cache_ttl` 过期 | 一个回合内等不到过期 | 手动设 `cache_ttl=1`，隔两秒再读 |
+| URL 缓存的过期（固定 900 秒） | 一个回合内等不到过期 | 临时把 `CACHE_TTL_SECS` 改成 1，隔两秒再读 |
 | 真实 provider 的图片支持差异 | 桩不校验图片 | 用真 key 读一张图，确认模型描述得出内容 |
 | MCP 工具（`mcp__server__tool`） | 需要外部 MCP 服务 | 起一个 `mcp.json` 后手动跑 `call` |
 | Windows 上的 `powershell` 工具名 | 工具名随 shell 变化 | 在 Windows 跑同一套，用例里的 `bash` 换成 `powershell` |
@@ -513,8 +514,8 @@ MiniCPM5-2B（Q8_0，P104）：**12/14 通过，约 86 秒**，两条 `patch` �
 
 ## 13. 描述能压到多短（实测边界）
 
-两轮压缩：系统提示 + 10 个工具定义 **13819 → 11321 → 9311 字符**，同一份 prompt + tools
-打给 Qwen3.8-27B 实测 **3474 → 2834 prompt token**。行为不变：`patch` 的 5 个用例 × 3 次，
+两轮压缩：系统提示 + 10 个工具定义 **13819 → 11321 → 9119 字符**，同一份 prompt + tools
+打给 Qwen3.8-27B 实测 **3474 → 2782 prompt token**（pi 是 2194，差 588）。行为不变：`patch` 的 5 个用例 × 3 次，
 DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
 
 ### 13.1 只删"同一个事实说两遍"的部分
@@ -545,13 +546,23 @@ DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
 | | rustedharness | pi |
 | --- | --- | --- |
 | 系统提示 | 1023 字符 | 2433（其中 1302 是它自己的文档路径） |
-| 工具定义 | 8288 字符 / 10 个 | 5082 / 7 个 |
-| 实测 prompt token | **2834** | **2194** |
+| 工具定义 | 8096 字符 / 10 个 | 5082 / 7 个 |
+| 实测 prompt token | **2782** | **2194** |
 
-差的 640 token 几乎全是 rh 多带的 4 个工具（`lsp` 1348 + `todo` 690 + `web_search` 569 +
+差的 588 token 几乎全是 rh 多带的 4 个工具（`lsp` 1348 + `todo` 690 + `web_search` 569 +
 `await` 357 ≈ 2964 字符 ≈ 740 token），而系统提示还比 pi 省了约 70。共有工具基本持平：
 `grep` 1070 vs 1107、`write` 425 vs 430、`glob` 298 vs `find` 667、`bash` 627 vs 543；
-`read` +507 是因为它多 5 个参数（URL 抓取、缓存、compact 提炼、raw、max_bytes），
-`patch` +534 全在描述（schema 757 vs pi edit 776，反而更小）。
+`read` 999 vs 684、`patch` 1713 vs pi edit 1179（**schema 757 vs 776，反而更小**，差的全是描述，
+而描述已经量到地板）。
 
-所以再往下压只有两条路：删工具（降能力），或者——已经到措辞的地板了。
+### 13.4 `read` 的参数：5 个里 2 个是死的
+
+| 参数 | 为什么在 | 现在 |
+| --- | --- | --- |
+| `raw` | 我们的 `read` 打 `行号#锚\|内容`，pi 不打锚点；原样取文本要靠它（也是"别把前缀抄进 `lines`"的解药） | 留 |
+| `max_bytes` | 窗口上限可调；pi 固定 50 KB，我们默认 100 KB + 可要更少 | 留 |
+| `prompt` | URL 提炼——pi 根本不能读 URL | 留 |
+| `use_compact_model` | 只在同时给了 `prompt` 时才起作用（= "给了问题但别答"） | **删** |
+| `cache_ttl` | 从没有人传过；缓存固定 900 秒 | **删** |
+
+删掉两个死参数后 `read` 的 schema 从 1044 → 632 字符。

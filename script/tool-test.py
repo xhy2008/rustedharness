@@ -217,8 +217,7 @@ CASES = [
     dict(area="read", name="工作区之外 -> E_PATH_ESCAPE",
          tool="read", args={"path": "/etc/passwd"}, ok=False, code="E_PATH_ESCAPE"),
     dict(area="read", name="URL 读成 markdown（本地搜素桩）",
-         tool="read", args={"path": f"http://127.0.0.1:{SEARX_PORT}/search?q=rust",
-                           "use_compact_model": False},
+         tool="read", args={"path": f"http://127.0.0.1:{SEARX_PORT}/search?q=rust"},
          meta={"kind": "url"}),
     dict(area="read", name="URL 走 compact 模型提炼",
          tool="read", args={"path": f"http://127.0.0.1:{SEARX_PORT}/search?q=rust",
@@ -226,11 +225,9 @@ CASES = [
     dict(area="read", name="同一 turn 内第二次读 URL 命中缓存",
          tool="read", calls=[
              {"name": "read", "arguments": {
-                 "path": f"http://127.0.0.1:{SEARX_PORT}/search?q=cache",
-                 "use_compact_model": False}},
+                 "path": f"http://127.0.0.1:{SEARX_PORT}/search?q=cache"}},
              {"name": "read", "arguments": {
-                 "path": f"http://127.0.0.1:{SEARX_PORT}/search?q=cache",
-                 "use_compact_model": False}}],
+                 "path": f"http://127.0.0.1:{SEARX_PORT}/search?q=cache"}}],
          meta={"kind": "url", "cache_hit": True}),
     dict(area="read", name="单行超长文件按 max_bytes 截断",
          tool="read", args={"path": "big.txt"},

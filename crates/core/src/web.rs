@@ -19,17 +19,16 @@ use crate::provider::{Backend, ChatMessage, ChatRequest};
 
 const MAX_BODY_BYTES: usize = 2_000_000;
 const MAX_MARKDOWN_CHARS: usize = 60_000;
+/// How long a rendered page stays in the in-process cache.
+pub const CACHE_TTL_SECS: u64 = 900;
 
 /// What to read and how much of it to summarise.
 pub struct WebReadRequest<'a> {
     pub url: &'a str,
+    /// When set, the compaction model answers it from the page instead of the
+    /// whole markdown being returned.
     pub prompt: Option<&'a str>,
-    /// Ask the compaction model to extract from the page instead of returning
-    /// the whole markdown.
-    pub use_compact: bool,
     pub compact_model: &'a str,
-    /// How long the rendered page stays in the in-process cache.
-    pub ttl_secs: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -83,9 +82,7 @@ impl WebTools {
         let WebReadRequest {
             url,
             prompt,
-            use_compact,
             compact_model,
-            ttl_secs,
         } = request;
         let parsed = url::Url::parse(url)
             .map_err(|e| HarnessError::tool("E_INVALID_URL", format!("{url}: {e}")))?;
@@ -157,7 +154,7 @@ impl WebTools {
             text = text.chars().take(MAX_MARKDOWN_CHARS).collect::<String>() + "\n\n[truncated]";
         }
 
-        let mut content = if let (Some(prompt), true) = (prompt, use_compact) {
+        let mut content = if let Some(prompt) = prompt {
             let extracted =
                 extract_with_compact(backend, compact_model, url, &text, prompt, cancel)
                     .await
@@ -192,15 +189,13 @@ impl WebTools {
             truncated: truncated_bytes || truncated_chars,
         };
         if let Ok(mut cache) = self.cache.lock() {
-            if ttl_secs > 0 {
-                cache.insert(
-                    key,
-                    CacheEntry {
-                        result: result.clone(),
-                        expires: Instant::now() + Duration::from_secs(ttl_secs),
-                    },
-                );
-            }
+            cache.insert(
+                key,
+                CacheEntry {
+                    result: result.clone(),
+                    expires: Instant::now() + Duration::from_secs(CACHE_TTL_SECS),
+                },
+            );
         }
         Ok(result)
     }

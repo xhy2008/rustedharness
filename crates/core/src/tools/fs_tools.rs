@@ -21,14 +21,10 @@ pub struct ReadArgs {
     pub limit: Option<usize>,
     /// Emit original content without line/anchor prefixes.
     pub raw: Option<bool>,
-    /// Instruction for extracting URL content (compact model).
+    /// Instruction for extracting URL content (the compact model answers it).
     pub prompt: Option<String>,
     /// Byte cap for the window (default 100000).
     pub max_bytes: Option<usize>,
-    /// Use the compact model for URL extraction (default true).
-    pub use_compact_model: Option<bool>,
-    /// URL cache TTL, seconds (default 900).
-    pub cache_ttl: Option<u64>,
 }
 
 pub struct ReadTool;
@@ -55,16 +51,13 @@ impl Tool for ReadTool {
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: ReadArgs = parse_args(args)?;
         if args.path.starts_with("http://") || args.path.starts_with("https://") {
-            let ttl = args.cache_ttl.unwrap_or(900);
             let result = ctx
                 .web
                 .read_url(
                     crate::web::WebReadRequest {
                         url: &args.path,
                         prompt: args.prompt.as_deref(),
-                        use_compact: args.use_compact_model.unwrap_or(true),
                         compact_model: &ctx.compact_model,
-                        ttl_secs: ttl,
                     },
                     ctx.provider.as_ref(),
                     &ctx.cancel,

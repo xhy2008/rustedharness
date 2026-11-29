@@ -1,5 +1,23 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：`read` 去掉两个死参数（2026-11-29）
+
+`read` 比 pi 的 `read` 多 5 个参数，逐个查下来 **2 个是死的**：
+
+- `use_compact_model`：`web.rs` 里的判断是 `if let (Some(prompt), true) = (prompt, use_compact)`，
+  也就是说它只在**同时给了 `prompt`** 时才起作用，作用等于"给了问题但别答"——等于"别给
+  问题"。删掉之后 URL 只有一条规则：给了 `prompt` 就用 compact 模型回答它，不给就返回
+  markdown。
+- `cache_ttl`：从没有人传过（工具测试、文档、TUI、Web 都没传），缓存写死 900 秒。
+  现在是 `web::CACHE_TTL_SECS` 常量。
+
+留下三个各有理由：`raw`（我们打锚点前缀，pi 不打，原样取文本需要它，它也是"别把前缀抄进
+`lines`"的解药）、`max_bytes`（窗口上限可调，pi 固定 50 KB）、`prompt`（URL 提炼，pi
+不能读 URL）。
+
+`read` 的 schema 1044 → 632 字符；全部工具 8288 → 8096，实测 prompt token 2834 → **2782**
+（pi 2194）。`tool-test.py` 111/111、`cargo test --workspace` 全绿。
+
 ## 已完成：模型可见部分的第二轮压缩（2026-11-29）
 
 13819 → 11321 → **9311 字符**；实测 prompt token 3474 → **2834**（pi 是 2194）。
