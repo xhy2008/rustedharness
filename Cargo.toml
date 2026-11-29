@@ -17,10 +17,7 @@ default-members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
 license = "MIT"
-authors = ["RustedHarness contributors"]
-repository = "https://example.invalid/rustedharness"
 
 [workspace.dependencies]
 anyhow = "1"

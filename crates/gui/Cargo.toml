@@ -13,7 +13,6 @@ desktop = ["dep:tauri", "dep:tauri-build", "dep:rustedharness-web", "dep:tokio"]
 rustedharness-core = { path = "../core" }
 rustedharness-web = { path = "../web", optional = true }
 tauri = { version = "2", optional = true }
-tauri-build = { version = "2", optional = true }
 tokio = { workspace = true, optional = true }
 
 [build-dependencies]

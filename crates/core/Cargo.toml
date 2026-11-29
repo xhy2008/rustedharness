@@ -29,7 +29,6 @@ image.workspace = true
 line-index.workspace = true
 lsp-types.workspace = true
 markup5ever_rcdom.workspace = true
-nix.workspace = true
 portable-pty.workspace = true
 rmcp.workspace = true
 rayon.workspace = true
@@ -71,6 +70,11 @@ vt100.workspace = true
 which.workspace = true
 xxhash-rust.workspace = true
 zip.workspace = true
+
+# Process-group signalling only exists on Unix; declaring it unconditionally
+# makes every Windows build carry a dependency it cannot use.
+[target.'cfg(unix)'.dependencies]
+nix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

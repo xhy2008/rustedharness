@@ -1,5 +1,26 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：Windows 全新构建的 4 条 cargo 警告（2026-11-29）
+
+新版本 cargo 默认打开了 `cargo::unused_dependencies` 和
+`cargo::unused_workspace_package_fields`（本地 1.93.1 还没有这两个 lint，所以看不出来）：
+
+1. `crates/core` 的 `nix` 只在 `#[cfg(unix)]` 里用（`lsp.rs` 的 `killpg`、`proc.rs` 的
+   `kill`/`killpg`），而它声明的条件是"所有平台"。搬到
+   `[target.'cfg(unix)'.dependencies]`。
+2. 根 `Cargo.toml` 的 `[workspace.package]` 里 `rust-version`、`authors`、`repository`
+   三个字段没有任何 crate 用 `.workspace = true` 继承（`repository` 还是个
+   `example.invalid` 占位符），删掉。`rust-version = "1.85"` 从来没被验证过，不写比写错好；
+   真要 MSRV 就每个 crate 写 `rust-version.workspace = true` 并加一条最低版本 CI。
+3. 顺带发现 `crates/gui` 的 `tauri-build` 同时写在 `[dependencies]` 和
+   `[build-dependencies]`：`build.rs` 只能看到 build-dependencies，所以前者是死依赖
+   （`--features desktop` 时新版 cargo 会报 unused），删掉。已用最小复现验证
+   "optional build-dependency + `dep:name`" 是合法的，不依赖 `[dependencies]` 里那份。
+
+验证：Linux 上 `cargo build --workspace` / `cargo test --workspace` 235 全绿；Windows 侧
+由这台的构建日志确认（4 条警告归零）。本地 cargo 没有这两个 lint，无法在本机复现，
+这一点如实记下。
+
 ## 已完成：一条消息里的多个只读工具并发执行（2026-11-29）
 
 模型常在一轮里连发好几个 `read`/`grep`，以前是串行 `await`，一次 400 ms 的抓取两个就要

@@ -1,0 +1,42 @@
+{
+  "providers": {
+    "AMD": {
+      "baseUrl": "https://developer.amd.com.cn/radeon/api/v1",
+      "api": "openai-completions",
+      "apiKey": "rc-1a04b7bf2ea41ed18909ca180537c0017491e050be4a174d",
+	  "compat": {
+        "supportsDeveloperRole": false,
+		},
+      "models": [
+		{
+          "id": "DeepSeek-V4.1-Flash",
+          "reasoning": true,
+          "input": ["text","image"],
+          "contextWindow": 1000000,
+          "maxTokens": 32000,
+        },
+		{
+          "id": "Qwen3.8-27B",
+          "reasoning": true,
+          "input": ["text","image"],
+          "contextWindow": 128000,
+          "maxTokens": 32000,
+        },
+        {
+          "id": "Hy4-flash",
+          "reasoning": true,
+          "input": ["text","image"],
+          "contextWindow": 128000,
+          "maxTokens": 32000,
+        },
+        {
+          "id": "MiMo-V2.6-Flash",
+          "reasoning": true,
+          "input": ["text","image"],
+          "contextWindow": 128000,
+          "maxTokens": 32000,
+        }
+      ]
+    }
+  }
+}
