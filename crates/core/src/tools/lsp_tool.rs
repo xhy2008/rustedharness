@@ -12,22 +12,21 @@ use crate::tools::{parse_args, schema_of, Tool, ToolContext, ToolOutput};
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct LspArgs {
     pub op: LspOp,
-    /// install/restart: server id, e.g. rust-analyzer.
+    /// Server id, e.g. rust-analyzer.
     #[serde(default)]
     pub server: Option<String>,
     /// File to ask about.
     #[serde(default)]
     pub path: Option<String>,
-    /// 1-based line (position ops).
+    /// 1-based line.
     #[serde(default)]
     pub line: Option<u32>,
-    /// 1-based column (position ops).
+    /// 1-based column.
     #[serde(default)]
     pub column: Option<u32>,
     /// New name (rename) or query (workspace_symbols).
     #[serde(default)]
     pub symbol: Option<String>,
-    /// rename: write the edit (default false = preview).
     #[serde(default)]
     pub apply: Option<bool>,
     /// Request timeout in ms (default 5000).

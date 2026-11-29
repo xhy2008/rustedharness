@@ -13,7 +13,7 @@ pub struct ShellArgs {
     pub run_in_background: Option<bool>,
     /// Foreground timeout in ms (default 30000).
     pub timeout_ms: Option<u64>,
-    /// "text" (default, final screen lines) or "raw" (base64 of the pty bytes).
+    /// "text" (default) or "raw" (base64 pty bytes).
     pub capture: Option<String>,
 }
 

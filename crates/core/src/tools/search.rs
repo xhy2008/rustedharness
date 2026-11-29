@@ -40,7 +40,6 @@ pub struct GrepArgs {
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub output_mode: Option<OutputMode>,
-    /// Emit `file:line#anchor|content` so matches can feed patch directly.
     pub anchors: Option<bool>,
     /// Treat pattern as a literal string.
     pub literal: Option<bool>,

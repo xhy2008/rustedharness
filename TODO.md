@@ -1,5 +1,28 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：第三轮瘦身 + `anyOf` 的 null 分支（2026-11-29）
+
+**8660 字符 / 2672 prompt token**（上一轮 9119 / 2782，pi 2194）。
+
+1. `Option<枚举>` 生成的 `anyOf: [enum, {"type":"null"}]` 之前漏了——上一轮只处理了
+   `["string","null"]` 这种数组写法，`grep.output_mode` 里一直留着一条"可以输出 null"的免费
+   路径。`strip_validation_noise` 现在摘掉 null 分支并把单支摊平到父对象；
+   `schema_keeps_only_what_a_model_needs` 断言整个目录不存在 `anyOf`/`oneOf`。
+2. 删掉"字段 doc 复述工具描述"的重复：`patch.files`（170 字符，与描述第三条一字不差）、
+   `patch.lines`、`grep.anchors`、`lsp.apply`、`todo.items`，合计约 450 字符。
+   `pos`/`end` 的单句保留（`end` 的 "inclusive" 是有用的局部信息）。
+3. 逐工具账（字符）：`patch` 1713 → 1498、`lsp` 1348 → 1233、`grep` 1070 → 953、
+   `todo` 690 → 640、`bash` 627 → 600。
+
+验证：`tool-test.py` 112/112、core 233、`patch` 的 3 个 live 用例 Qwen3.8-27B 3/3、
+MiniCPM5-2B 全套 **14/14**（第一次见到满分，两个老的 warn 这轮没出现）、
+DeepSeek-V4.1-Flash 三次都是 "at capacity" 429，没跑成（没编造数据）。
+
+**结论：字数已经到底了。**剩下的 478 token 差额基本等于那 4 个 pi 没有的工具
+（`lsp` 1233 + `todo` 640 + `web_search` 569 + `await` 357 ≈ 700 token，被系统提示省的
+~70 抵掉一部分）。要再省只能删能力；用户想省可以 `denyTools` 让工具不进请求
+（`definitions()` 会过滤）。
+
 ## 已完成：URL 读取的参数边界与"压缩模型也抓网页"（2026-11-29）
 
 1. **URL + 文件专用参数直接报错**：`read` 拿到 `http(s)` 路径时，如果同时给了

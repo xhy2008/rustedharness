@@ -520,9 +520,10 @@ MiniCPM5-2B（Q8_0，P104）：**12/14 通过，约 86 秒**，两条 `patch` �
 
 ## 13. 描述能压到多短（实测边界）
 
-两轮压缩：系统提示 + 10 个工具定义 **13819 → 11321 → 9119 字符**，同一份 prompt + tools
-打给 Qwen3.8-27B 实测 **3474 → 2782 prompt token**（pi 是 2194，差 588）。行为不变：`patch` 的 5 个用例 × 3 次，
-DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
+三轮压缩：系统提示 + 10 个工具定义 **13819 → 11321 → 9119 → 8660 字符**，同一份 prompt + tools
+打给 Qwen3.8-27B 实测 **3474 → 2824 → 2782 → 2672 prompt token**（pi 是 2194，差 478）。
+行为不变：`patch` 的 3 个 live 用例（改一行 / 改一段 / 删一段）Qwen3.8-27B 3/3、
+DeepSeek-V4.1-Flash 三次 429 未跑成；MiniCPM5-2B 全套 **14/14**；`tool-test.py` 112/112。
 
 ### 13.1 只删"同一个事实说两遍"的部分
 
@@ -535,6 +536,11 @@ DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
 5. `lsp` 的 `op` 原来是三支 `oneOf`（枚举 + install + restart 各带说明），改成扁平枚举 +
    一句话说明，省 400 字符；
 6. `todo`/`glob`/`await`/`bash`/`web_search`/`write` 去掉解释性从句。
+7. 第三轮（8660 字符）：`Option<枚举>` 生成的是 `anyOf: [enum, {"type":"null"}]`，上一轮只
+   收拾了 `["string","null"]` 这种写法，`anyOf` 那支漏网（`grep.output_mode` 里还在）。现在
+   `strip_validation_noise` 把 null 分支摘掉并摊平枚举，`schema_keeps_only_what_a_model_needs`
+   断言整个目录里不再出现 `anyOf`/`oneOf`。同时删掉几处"字段 doc 复述工具描述"的重复：
+   `patch.files`/`patch.lines`、`grep.anchors`、`lsp.apply`、`todo.items`（合计约 450 字符）。
 
 ### 13.2 示例留几个：一个就够，但必须是 JSON
 
@@ -552,14 +558,19 @@ DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
 | | rustedharness | pi |
 | --- | --- | --- |
 | 系统提示 | 1023 字符 | 2433（其中 1302 是它自己的文档路径） |
-| 工具定义 | 8096 字符 / 10 个 | 5082 / 7 个 |
-| 实测 prompt token | **2782** | **2194** |
+| 工具定义 | 7637 字符 / 10 个 | 5082 / 7 个 |
+| 实测 prompt token | **2672** | **2194** |
 
-差的 588 token 几乎全是 rh 多带的 4 个工具（`lsp` 1348 + `todo` 690 + `web_search` 569 +
-`await` 357 ≈ 2964 字符 ≈ 740 token），而系统提示还比 pi 省了约 70。共有工具基本持平：
-`grep` 1070 vs 1107、`write` 425 vs 430、`glob` 298 vs `find` 667、`bash` 627 vs 543；
-`read` 999 vs 684、`patch` 1713 vs pi edit 1179（**schema 757 vs 776，反而更小**，差的全是描述，
-而描述已经量到地板）。
+差的 478 token 几乎全是 rh 多带的 4 个工具（`lsp` 1233 + `todo` 640 + `web_search` 569 +
+`await` 357 ≈ 2799 字符 ≈ 700 token），而系统提示还比 pi 省了约 70。共有工具基本持平：
+`grep` 953 vs 1107、`write` 425 vs 430、`glob` 298 vs `find` 667、`bash` 600 vs 543；
+`read` 999 vs 684、`patch` 1498 vs pi edit 1179（差的全是描述，schema 反而更小）。
+
+按这个账，**剩下的唯一大杠杆是工具数量**，而每个工具都能说清为什么在：`lsp` 是精确符号/
+诊断（没有服务器时退化成名字索引，仍然有用）、`todo` 驱动回合结束的 chase 提醒、
+`web_search` 是唯一的上网入口、`await` 是后台进程的收尾。想再少，就是删能力，不是删字数。
+用户已经可以用 `denyTools` 让某个工具**完全不进请求**——这是最省的一条路，`definitions()`
+会按 deny 过滤。
 
 ### 13.4 `read` 的参数：5 个里 2 个是死的
 
@@ -572,3 +583,10 @@ DeepSeek-V4.1-Flash 与 Qwen3.8-27B 都是 15/15；`tool-test.py` 111/111。
 | `cache_ttl` | 从没有人传过；缓存固定 900 秒 | **删** |
 
 删掉两个死参数后 `read` 的 schema 从 1044 → 632 字符。
+
+### 13.5 URL 不是文件窗口
+
+`read` 拿到 `http(s)` 路径时，`offset`/`limit`/`raw`/`max_bytes` 直接回
+`E_INVALID_ARGUMENT`，不再静默忽略（静默忽略等于告诉模型"参数生效了"，而它没生效）。
+`prompt` 由**压缩模型**作答（`compactModel` 留空时就是主模型），是一次独立的、非流式的、
+temperature 0 的调用，与主对话不共享 prefix，命中不了缓存。

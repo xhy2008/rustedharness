@@ -176,7 +176,6 @@ pub struct TodoArg {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TodoArgs {
-    /// Omit to query the current list.
     pub items: Option<Vec<TodoArg>>,
     /// Merge by id instead of replacing the whole list.
     pub merge: Option<bool>,

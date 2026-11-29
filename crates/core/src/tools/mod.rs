@@ -325,6 +325,27 @@ fn strip_validation_noise(value: &mut Value) {
                     }
                 }
             }
+            // `Option<Enum>` arrives as `anyOf: [enum, {"type":"null"}]`. The
+            // null branch grants the grammar a free "no answer" path and costs
+            // tokens, so keep only the real shape and let the field be absent.
+            let collapsed = {
+                let mut found = None;
+                for combinator in ["anyOf", "oneOf"] {
+                    if let Some(Value::Array(branches)) = map.get_mut(combinator) {
+                        branches.retain(|b| b.get("type").and_then(Value::as_str) != Some("null"));
+                        if branches.len() == 1 {
+                            found = Some((combinator, branches[0].clone()));
+                        }
+                    }
+                }
+                found
+            };
+            if let Some((combinator, Value::Object(inner))) = collapsed {
+                map.remove(combinator);
+                for (key, value) in inner {
+                    map.entry(key).or_insert(value);
+                }
+            }
             for child in map.values_mut() {
                 strip_validation_noise(child);
             }
@@ -469,9 +490,13 @@ mod tests {
         assert_eq!(schema["properties"]["raw"]["type"], "boolean");
         assert_eq!(schema["properties"]["limit"]["description"], "How many.");
         for property in schema["properties"].as_object().unwrap().values() {
-            for key in ["format", "minimum", "maximum", "default"] {
+            for key in ["format", "minimum", "maximum", "default", "anyOf", "oneOf"] {
                 assert!(property.get(key).is_none(), "{key} in {property}");
             }
         }
+        // `Option<Mode>` must arrive as the bare enum: a null branch would give a
+        // grammar-constrained decoder a free "no answer" path.
+        assert_eq!(schema["properties"]["mode"]["enum"][0], "fast");
+        assert!(schema["properties"]["mode"]["oneOf"].is_null());
     }
 }

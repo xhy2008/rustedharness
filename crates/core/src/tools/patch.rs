@@ -18,14 +18,11 @@ pub struct PatchFileArgs {
     pub pos: String,
     /// Last line of the range, inclusive.
     pub end: String,
-    /// The new content; `[]` deletes the range.
     pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PatchArgs {
-    /// One entry per change. The same path may appear more than once; every
-    /// change is applied bottom-up against the same snapshot of that file.
     pub files: Vec<PatchFileArgs>,
     /// Validate and produce a diff without touching disk.
     pub dry_run: Option<bool>,
