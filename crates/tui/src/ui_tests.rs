@@ -36,6 +36,12 @@ pub(crate) fn demo_app() -> App {
 /// Same app, but everything it writes lands in `scratch`. Tests that touch
 /// `config.json`/`models.json` need their own directory so they cannot race.
 pub(crate) fn demo_app_in(scratch: &std::path::Path) -> App {
+    demo_app_with(scratch, &std::env::current_dir().expect("cwd"))
+}
+
+/// The same app, with an explicit workspace root: the file browser lists
+/// `agent.cwd()`, so a test that browses needs a directory it owns.
+pub(crate) fn demo_app_with(scratch: &std::path::Path, workspace: &std::path::Path) -> App {
     let scratch = scratch.to_path_buf();
     let config = Config {
         model: "anthropic/claude-sonnet-4.5".into(),
@@ -53,7 +59,7 @@ pub(crate) fn demo_app_in(scratch: &std::path::Path) -> App {
     let agent = rt
         .block_on(rustedharness_core::agent::Agent::with_backend(
             config.clone(),
-            std::env::current_dir().expect("cwd"),
+            workspace.to_path_buf(),
             tx,
             Arc::new(Stub),
         ))
@@ -661,14 +667,65 @@ fn transcript_uses_only_single_width_glyphs() {
     }
 }
 
-/// Serialise the tests that change the ambiguous-width mode: it is process
-/// wide by design (the layout needs it everywhere), so two of them running in
-/// parallel would each see the other's setting.
-fn with_ambiguous_width(wide: bool) -> std::sync::MutexGuard<'static, ()> {
+/// Serialise the tests that change how text is measured: both switches are
+/// process wide by design (the layout needs them everywhere), so two of them
+/// running in parallel would each see the other's setting.
+fn glyph_lock() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(|poison| poison.into_inner());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
+}
+
+/// Hold the glyph lock with the ambiguous-width mode forced.
+fn with_ambiguous_width(wide: bool) -> std::sync::MutexGuard<'static, ()> {
+    let guard = glyph_lock();
     crate::render::set_ambiguous_wide(wide);
     guard
+}
+
+/// Hold the same lock with the decoration switched to ASCII.
+fn with_ascii_glyphs() -> std::sync::MutexGuard<'static, ()> {
+    let guard = glyph_lock();
+    crate::render::set_ascii_glyphs(true);
+    guard
+}
+
+/// A terminal draws the cells we write with the font it was started with, and
+/// nothing in a TUI can change that font. Box-drawing glyphs are the first
+/// ones missing from a CJK console font, which is what turns the frame into
+/// tofu or into a glyph one column wider than measured. `tui.glyphs = ascii`
+/// draws the same frame out of characters every monospace font has.
+#[test]
+fn ascii_glyphs_draw_the_frame_out_of_plain_characters() {
+    let _guard = with_ascii_glyphs();
+    let mut app = demo_app();
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+    terminal
+        .draw(|frame| crate::render::draw(&mut app, frame))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    let rows: Vec<String> = (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol().to_string())
+                .collect()
+        })
+        .collect();
+    let screen = rows.join("\n");
+    assert!(
+        rows.iter().any(|row| row.contains("+-")),
+        "the composer frame is not cornered with +-: {screen}"
+    );
+    assert!(
+        !screen.contains('\u{256d}') && !screen.contains('\u{2500}'),
+        "a rounded corner or a box rule survived: {screen}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("| ready") || row.contains('|')),
+        "the frame's vertical bars are missing: {screen}"
+    );
+
+    crate::render::set_ascii_glyphs(false);
 }
 
 /// Content (not just our own UI strings) can carry East-Asian-ambiguous
@@ -951,6 +1008,8 @@ fn the_caret_is_a_real_terminal_cursor_inside_the_composer() {
 /// flash on every keystroke.
 #[test]
 fn closing_a_panel_leaves_no_ghost_rows() {
+    // Frame characters are process wide; do not race the ascii test.
+    let _guard = glyph_lock();
     let mut app = demo_app();
     let mut terminal = Terminal::new(TestBackend::new(80, 30)).expect("terminal");
 
@@ -1016,6 +1075,7 @@ fn narrowing_a_picker_filter_keeps_the_overlay_identity() {
 /// grid fits the pane.
 #[test]
 fn markdown_tables_render_as_a_grid() {
+    let _guard = glyph_lock();
     let mut app = demo_app();
     app.entries.clear();
     app.push(
@@ -1115,6 +1175,7 @@ fn a_finished_highlight_only_lands_on_its_own_file() {
         lines: vec![],
         scroll: 0,
         truncated: false,
+        from_browser: false,
     };
 
     app.on_op_result(crate::app::OpResult::Highlighted {

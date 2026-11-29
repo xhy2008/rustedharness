@@ -243,6 +243,9 @@ and model selection loads unchanged.
   "image": {
     "maxEdge": 1568
   },
+  "tui": {
+    "glyphs": "unicode"
+  },
   "shell": {
     "prefer": "powershell",
     "timeoutMs": 30000,
@@ -287,6 +290,14 @@ model. `contextWindow` is an optional fallback for models that do not declare
 one. `agent.maxOutputTokens` is the fallback when a model has no `maxTokens`.
 Environment variables `RUSTEDHARNESS_MODEL`, `RUSTEDHARNESS_COMPACT_MODEL`, and
 `RUSTEDHARNESS_PROVIDER` override the file.
+
+`tui.glyphs` is `unicode` (rounded frame) or `ascii`. A terminal draws the
+cells we write with the font it was started with and nothing in a TUI can change
+that font, so on a console whose font has no box-drawing or braille glyphs the
+frame comes out as tofu, as a bitmap fallback, or one column wider than the
+layout measured. `ascii` draws the frame with `+ - |`, uses `-` for rules and
+folds every decorative glyph to plain text; `/settings` has the same row and
+applies it immediately. The font itself stays the terminal's setting.
 
 `config show` redacts inline keys and header values.
 

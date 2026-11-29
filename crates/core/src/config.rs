@@ -46,6 +46,8 @@ pub struct Config {
     #[serde(default)]
     pub image: ImageConfig,
     #[serde(default)]
+    pub tui: TuiConfig,
+    #[serde(default)]
     pub lsp: LspConfig,
     #[serde(default)]
     pub web: WebConfig,
@@ -668,6 +670,43 @@ impl Default for ImageConfig {
         // Anthropic recommends 1568 px on the long edge; the other providers
         // accept it unharmed, and it keeps a screenshot's text legible.
         Self { max_edge: 1568 }
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TuiConfig {
+    pub glyphs: Glyphs,
+}
+
+/// Which characters the terminal UI draws its decoration with.
+///
+/// A terminal renders the cells we write with whatever font the user picked;
+/// nothing in a TUI can install one. Box-drawing and braille are the first
+/// glyphs a font is missing, and the fallback font then draws them as a
+/// bitmap or at another width, which is what makes borders look broken.
+/// `ascii` uses only characters every monospace font has.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Glyphs {
+    #[default]
+    Unicode,
+    Ascii,
+}
+
+impl Glyphs {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unicode => "unicode",
+            Self::Ascii => "ascii",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Unicode => Self::Ascii,
+            Self::Ascii => Self::Unicode,
+        }
     }
 }
 

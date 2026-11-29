@@ -20,7 +20,7 @@ use ratatui::layout::Rect;
 use ratatui::text::Line;
 use rustedharness_core::agent::{Agent, RATE_LIMIT_RETRY_INTERVAL};
 use rustedharness_core::config::{
-    Config, CredentialKind, CredentialSource, NewModel, SearchBackend, SearchConfig,
+    Config, CredentialKind, CredentialSource, Glyphs, NewModel, SearchBackend, SearchConfig,
 };
 use rustedharness_core::discovery::CatalogModel;
 use rustedharness_core::git::Status;
@@ -103,6 +103,16 @@ impl TurnRow {
     }
 }
 
+/// Where the cursor lands when a directory listing opens.
+#[derive(Clone, Copy)]
+enum BrowserFocus<'a> {
+    /// The `..` row: the list was opened as a place, so Enter walks straight
+    /// back out to the directory the user came from.
+    Parent,
+    /// A named entry: the list was reopened after leaving it.
+    Entry(&'a str),
+}
+
 /// One row of the file browser: a name, whether it opens as a directory, and
 /// the git status the list colours it by.
 #[derive(Debug, Clone)]
@@ -148,6 +158,9 @@ pub enum Overlay {
         lines: Vec<Line<'static>>,
         scroll: usize,
         truncated: bool,
+        /// Opened from the file browser. Esc then means "back to the list";
+        /// a file opened by `/view` has no list behind it, so Esc just closes.
+        from_browser: bool,
     },
     Settings {
         page: SettingsPage,
@@ -235,6 +248,16 @@ impl AddModelState {
         };
         edit(text, &mut self.cursor);
         true
+    }
+
+    /// Insert a pasted block into whatever has focus on this step.
+    fn paste(&mut self, text: &str) {
+        if !self.edit(|field, cursor| insert_text_at(field, cursor, text))
+            && self.step == AddModelStep::Models
+        {
+            self.filter.push_str(text);
+            self.sel = 0;
+        }
     }
 
     /// Models matching the filter, or every model while it is empty.
@@ -678,6 +701,58 @@ impl App {
         }
     }
 
+    /// Insert text that arrived as one block: a paste, either from the
+    /// terminal (bracketed paste sends `Event::Paste`) or read from the
+    /// clipboard ourselves when the terminal cannot send one.
+    ///
+    /// Every editor in this UI is a single line, so a pasted block keeps its
+    /// words and loses its line breaks.
+    pub(crate) fn paste_text(&mut self, text: &str) {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        let cleaned: String = normalized
+            .chars()
+            .map(|c| match c {
+                '\n' | '\t' => ' ',
+                c if c.is_control() => ' ',
+                c => c,
+            })
+            .collect();
+        if cleaned.is_empty() {
+            return;
+        }
+        match &mut self.overlay {
+            Overlay::None | Overlay::Slash { .. } => {
+                for ch in cleaned.chars() {
+                    self.input.insert(self.cursor, ch);
+                    self.cursor += 1;
+                }
+                self.slash_dismissed = false;
+                self.refresh_slash();
+            }
+            Overlay::Model { filter, sel, .. } | Overlay::Session { filter, sel, .. } => {
+                filter.push_str(&cleaned);
+                *sel = 0;
+            }
+            Overlay::WebSearchKey { text, cursor, .. } => {
+                for ch in cleaned.chars() {
+                    text.insert(*cursor, ch);
+                    *cursor += 1;
+                }
+            }
+            Overlay::AddModel(state) => state.paste(&cleaned),
+            _ => {}
+        }
+    }
+
+    /// The terminal swallowed the paste (mouse capture eats right-click, and
+    /// some consoles never forward ctrl+v), so read the clipboard directly.
+    fn paste_from_clipboard(&mut self) {
+        match read_clipboard() {
+            Ok(text) => self.paste_text(&text),
+            Err(err) => self.toast_error(format!("paste: {err}")),
+        }
+    }
+
     /// Show a transient footer message (copy confirmations, clipboard errors).
     pub fn toast(&mut self, text: impl Into<String>) {
         self.toast = Some((text.into(), self.tick, false));
@@ -1116,18 +1191,13 @@ impl App {
                     MouseEventKind::Up(MouseButton::Left) => {
                         self.finish_selection();
                     }
+                    // With mouse capture on, the console never sees the click,
+                    // so its own "paste" gesture can never arrive. Do it here.
+                    MouseEventKind::Down(MouseButton::Right) => self.paste_from_clipboard(),
                     _ => {}
                 }
             }
-            Event::Paste(text) => {
-                for ch in text.chars() {
-                    if !ch.is_control() {
-                        self.input.insert(self.cursor, ch);
-                        self.cursor += 1;
-                    }
-                }
-                self.refresh_slash();
-            }
+            Event::Paste(text) => self.paste_text(&text),
             Event::Resize(_, _) => self.follow = true,
             _ => {}
         }
@@ -1222,6 +1292,12 @@ impl App {
                 }
                 KeyCode::Char('f') => {
                     self.open_file_browser("");
+                    return Ok(());
+                }
+                // Consoles that do not turn ctrl+v into a bracketed paste hand
+                // it to us as a plain key; read the clipboard ourselves.
+                KeyCode::Char('v') => {
+                    self.paste_from_clipboard();
                     return Ok(());
                 }
                 KeyCode::Char('m') => {
@@ -1354,6 +1430,10 @@ impl App {
                 self.scroll = self.scroll.saturating_add(14);
                 Ok(())
             }
+            KeyCode::Tab => {
+                self.tab_complete();
+                Ok(())
+            }
             KeyCode::Char(ch) => {
                 self.input.insert(self.cursor, ch);
                 self.cursor += 1;
@@ -1391,9 +1471,10 @@ impl App {
                 }
             }
             KeyCode::Left if matches!(self.overlay, Overlay::FileView { .. }) => {
-                let rel = self.file_view_dir();
-                self.overlay = Overlay::None;
-                self.open_file_browser(&rel);
+                // Left is "show me this file in its directory", whichever way
+                // the viewer was opened.
+                let (path, _) = self.file_view_dir();
+                self.back_to_browser(&path);
             }
             KeyCode::Left if matches!(self.overlay, Overlay::Settings { .. }) => {
                 self.adjust_setting(false);
@@ -1402,6 +1483,9 @@ impl App {
                 self.adjust_setting(true);
             }
             KeyCode::Enter => return self.overlay_confirm(op_tx).await,
+            KeyCode::Tab if matches!(self.overlay, Overlay::Slash { .. }) => {
+                self.tab_complete();
+            }
             KeyCode::Char(c) => match &mut self.overlay {
                 Overlay::Slash { .. } => {
                     self.input.insert(self.cursor, c);
@@ -1435,14 +1519,16 @@ impl App {
         Ok(())
     }
 
-    fn file_view_dir(&self) -> String {
+    /// The open file's path, and the directory it sits in.
+    fn file_view_dir(&self) -> (String, String) {
         if let Overlay::FileView { path, .. } = &self.overlay {
-            match path.rfind('/') {
+            let dir = match path.rfind('/') {
                 Some(index) => path[..index].to_string(),
                 None => String::new(),
-            }
+            };
+            (path.clone(), dir)
         } else {
-            String::new()
+            (String::new(), String::new())
         }
     }
 
@@ -1450,10 +1536,27 @@ impl App {
     /// list it confirmed, a file to the browser it came from, and anything else
     /// closes.
     fn overlay_escape(&mut self) {
-        match std::mem::replace(&mut self.overlay, Overlay::None) {
-            Overlay::FileView { path, .. } => {
-                self.back_to_browser(&path);
+        // A directory listing is a place, not a dialog: Esc walks one level
+        // up, and only the workspace root closes it.
+        if let Overlay::FileBrowser { rel, .. } = &self.overlay {
+            if !rel.is_empty() {
+                let rel = rel.clone();
+                self.overlay = Overlay::None;
+                self.browser_up(&rel);
                 return;
+            }
+        }
+        match std::mem::replace(&mut self.overlay, Overlay::None) {
+            Overlay::FileView {
+                path, from_browser, ..
+            } => {
+                // `/view x` has no list behind it; Esc closes it like any
+                // other overlay instead of inventing a browser the user never
+                // opened.
+                if from_browser {
+                    self.back_to_browser(&path);
+                    return;
+                }
             }
             Overlay::RollbackConfirm { rows, sel } => {
                 self.overlay = Overlay::Rollback { rows, sel };
@@ -1582,12 +1685,7 @@ impl App {
         if !text.starts_with('/') {
             return;
         }
-        // `/lsp install <id>` completes server ids; every other prefix
-        // completes command names.
-        let (items, prefix) = match lsp_id_query(&text) {
-            Some((prefix, partial)) => (self.lsp_server_items(partial), prefix.to_string()),
-            None => (filtered_commands(&text), String::new()),
-        };
+        let (items, prefix) = self.slash_candidates(&text);
         if !items.is_empty() {
             self.overlay = Overlay::Slash {
                 items,
@@ -1595,6 +1693,61 @@ impl App {
                 prefix,
             };
         }
+    }
+
+    /// What the completion menu would offer for `text`, and the text a chosen
+    /// value completes: `/lsp install <id>` completes server ids, every other
+    /// prefix completes command names.
+    fn slash_candidates(&self, text: &str) -> (Vec<PickerItem>, String) {
+        match lsp_id_query(text) {
+            Some((prefix, partial)) => (self.lsp_server_items(partial), prefix.to_string()),
+            None => (filtered_commands(text), String::new()),
+        }
+    }
+
+    /// Tab: complete the input. With the menu open it takes the highlighted
+    /// row without running it; with the menu closed a single match is filled
+    /// in and several matches fill in the part they share. Completion never
+    /// removes what the user typed.
+    pub(crate) fn tab_complete(&mut self) {
+        let text: String = self.input.iter().collect();
+        if !text.starts_with('/') {
+            return;
+        }
+        let highlighted = match &self.overlay {
+            Overlay::Slash { items, sel, prefix } => items
+                .get(*sel)
+                .map(|item| (prefix.clone(), item.value.clone())),
+            _ => None,
+        };
+        if let Some((prefix, value)) = highlighted {
+            self.complete_with(&prefix, &value);
+            return;
+        }
+        let (items, prefix) = self.slash_candidates(&text);
+        let values: Vec<&str> = items.iter().map(|item| item.value.as_str()).collect();
+        let Some(shared) = shared_prefix(&values) else {
+            return;
+        };
+        let completed = format!("{prefix}{shared}");
+        if completed.chars().count() > text.chars().count() {
+            self.complete_with(&prefix, shared);
+        }
+    }
+
+    /// Put one candidate in the input and close the menu until the next
+    /// keystroke. A command that still needs an argument stops at the verb:
+    /// `/view <path>` completes to `/view`.
+    fn complete_with(&mut self, prefix: &str, value: &str) {
+        let mut text = format!("{prefix}{value}");
+        if let Some(cut) = text.find('<') {
+            text.truncate(cut);
+            text = text.trim_end().to_string();
+        }
+        self.input = text.chars().collect();
+        self.cursor = self.input.len();
+        self.slash_dismissed = true;
+        self.overlay = Overlay::None;
     }
 
     /// Registry servers a `/lsp` verb accepts, with what is installed and
@@ -1698,15 +1851,19 @@ impl App {
                     } else {
                         format!("{rel}/{name}")
                     };
-                    if name == ".." || is_dir {
+                    if name == ".." {
+                        self.browser_up(&rel);
+                    } else if is_dir {
                         self.open_file_browser(&path);
                     } else {
-                        self.open_file(&path, op_tx);
+                        self.open_file(&path, op_tx, true);
                     }
                 }
             }
-            Overlay::FileView { path, .. } => {
-                self.open_file(&path, op_tx);
+            Overlay::FileView {
+                path, from_browser, ..
+            } => {
+                self.open_file(&path, op_tx, from_browser);
             }
             Overlay::Rollback { rows, sel } => {
                 if rows.get(sel).is_some_and(|row| row.after > 0) {
@@ -1760,7 +1917,7 @@ impl App {
                             "retry" => {
                                 let next = next_retry_preset(self.agent.rate_limit_retries());
                                 match self.agent.set_rate_limit_retries(next) {
-                                    Ok(()) => self.notice(format!("429 retries: {next}, 3s apart")),
+                                    Ok(()) => self.toast(format!("429 retries: {next}, 3s apart")),
                                     Err(err) => self.push(EntryKind::Error, "", err.to_string()),
                                 }
                             }
@@ -1768,24 +1925,33 @@ impl App {
                                 let next = next_image_size(self.agent.config().image.max_edge);
                                 match self.agent.set_image_max_edge(next) {
                                     Ok(()) => self
-                                        .notice(format!("image size: {}", image_size_label(next))),
+                                        .toast(format!("image size: {}", image_size_label(next))),
                                     Err(err) => self.push(EntryKind::Error, "", err.to_string()),
                                 }
                             }
                             "terminal" => {
                                 let next = next_terminal_prefer(&self.agent.config().shell.prefer);
                                 match self.agent.set_shell_prefer(next) {
-                                    Ok(()) => self.notice(format!(
-                                        "agent terminal: {}",
-                                        terminal_label(next)
-                                    )),
+                                    Ok(()) => self
+                                        .toast(format!("agent terminal: {}", terminal_label(next))),
+                                    Err(err) => self.push(EntryKind::Error, "", err.to_string()),
+                                }
+                            }
+                            "glyphs" => {
+                                let next = self.agent.config().tui.glyphs.next();
+                                match self.agent.set_tui_glyphs(next) {
+                                    Ok(()) => {
+                                        crate::render::set_ascii_glyphs(next == Glyphs::Ascii);
+                                        self.needs_repaint = true;
+                                        self.toast(format!("glyphs: {}", next.label()));
+                                    }
                                     Err(err) => self.push(EntryKind::Error, "", err.to_string()),
                                 }
                             }
                             "notices" => {
                                 let on = !self.agent.show_cache_miss_notices();
                                 match self.agent.set_show_cache_miss_notices(on) {
-                                    Ok(()) => self.notice(format!(
+                                    Ok(()) => self.toast(format!(
                                         "cache miss notices: {}",
                                         if on { "on" } else { "off" }
                                     )),
@@ -1812,7 +1978,7 @@ impl App {
                             match self.agent.set_search_backend(backend) {
                                 Ok(()) => {
                                     self.search = self.agent.config().search.clone();
-                                    self.notice(format!("web search: {}", backend.label()));
+                                    self.toast(format!("web search: {}", backend.label()));
                                     // The credential row depends on the backend.
                                     self.overlay = Overlay::Settings {
                                         page: SettingsPage::WebSearch,
@@ -1840,7 +2006,7 @@ impl App {
                             "send" | "content" => "enable strip old context first",
                             _ => "this option is disabled",
                         };
-                            self.notice(message);
+                            self.toast(message);
                             return Ok(());
                         }
                         match item.value.as_str() {
@@ -1851,7 +2017,7 @@ impl App {
                                 match self.agent.set_compact_strip_context(on) {
                                     Ok(()) => {
                                         self.compaction = self.agent.compaction_settings();
-                                        self.notice(format!(
+                                        self.toast(format!(
                                             "strip old context with a separate model: {}",
                                             if on { "on" } else { "off" }
                                         ));
@@ -1864,7 +2030,7 @@ impl App {
                                 match self.agent.set_compact_thinking(level) {
                                     Ok(()) => {
                                         self.compaction = self.agent.compaction_settings();
-                                        self.notice(format!(
+                                        self.toast(format!(
                                             "compaction thinking: {}",
                                             level.label()
                                         ));
@@ -1877,7 +2043,7 @@ impl App {
                                 match self.agent.set_strip_content(content) {
                                     Ok(()) => {
                                         self.compaction = self.agent.compaction_settings();
-                                        self.notice(format!("strip content: {}", content.label()));
+                                        self.toast(format!("strip content: {}", content.label()));
                                     }
                                     Err(err) => self.push(EntryKind::Error, "", err.to_string()),
                                 }
@@ -1938,7 +2104,7 @@ impl App {
 
             "/files" => self.open_file_browser(&arg),
             "/view" if arg.is_empty() => self.notice("usage: /view <path>"),
-            "/view" => self.open_file(&arg, op_tx),
+            "/view" => self.open_file(&arg, op_tx, false),
             "/settings" => {
                 self.overlay = Overlay::Settings {
                     page: SettingsPage::Root,
@@ -2384,6 +2550,15 @@ impl App {
                     value: "image".to_string(),
                     disabled: false,
                 };
+                let glyphs = PickerItem {
+                    label: "glyphs".to_string(),
+                    detail: format!(
+                        "{} - ascii draws borders and rules with + - | only",
+                        self.agent.config().tui.glyphs.label()
+                    ),
+                    value: "glyphs".to_string(),
+                    disabled: false,
+                };
                 let mut items = vec![notices, retry];
                 // Windows installed with Git for Windows is the only place with
                 // a choice of shell, so the row is absent everywhere else.
@@ -2395,7 +2570,7 @@ impl App {
                         disabled: false,
                     });
                 }
-                items.extend([search, compaction, image]);
+                items.extend([search, compaction, image, glyphs]);
                 items
             }
             SettingsPage::WebSearch => {
@@ -2547,6 +2722,7 @@ impl App {
                 ),
                 "image" => "How many pixels the longest edge of an attached image may have. A bigger image is downscaled to fit before it is uploaded, so a screenshot never gets refused for being too big; nothing is cropped and the aspect ratio is kept.".to_string(),
                 "terminal" => "Which shell the agent's shell tool spawns. Git Bash is the bash that ships with Git for Windows, so commands, quoting and paths read like a unix shell; PowerShell is the native Windows shell. Switching applies at once and stops the background processes the previous shell started.".to_string(),
+                "glyphs" => "Which characters the interface is drawn with. A terminal renders these cells with whatever font it was given, and a font without box-drawing or braille glyphs turns borders into tofu, into a bitmap fallback, or into a glyph one cell wider than measured - a broken frame. ascii draws the frame with + - | and folds every decorative glyph to plain text. Nothing here changes the font itself: that is the terminal's setting, not the program's.".to_string(),
                 "search" => "Which backend the web_search tool uses. Enter opens the web search page: brave, tavily, SearXNG, bing or duckduckgo. The page asks for an api key (or a SearXNG instance url) for the backend that needs one.".to_string(),
                 _ => "Compaction keeps long sessions inside the context window. Enter opens the compaction options.".to_string(),
             };
@@ -2626,7 +2802,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.compaction = self.agent.compaction_settings();
-                self.notice(format!(
+                self.toast(format!(
                     "compaction: {:.0}% threshold, keep {} turns",
                     self.compaction.compact_threshold * 100.0,
                     self.compaction.keep_recent_turns
@@ -2674,7 +2850,11 @@ impl App {
             Some((dir, name)) => (dir.to_string(), Some(name.to_string())),
             None => (String::new(), Some(rel.to_string())),
         };
-        self.open_file_browser_at(&dir, name.as_deref());
+        if let Some(name) = name {
+            self.open_file_browser_at(&dir, BrowserFocus::Entry(&name));
+        } else {
+            self.open_file_browser_at(&dir, BrowserFocus::Parent);
+        }
     }
 
     /// List the user inputs, newest first: the last one is the usual target.
@@ -2703,12 +2883,12 @@ impl App {
     }
 
     pub(crate) fn open_file_browser(&mut self, rel: &str) {
-        self.open_file_browser_at(rel, None);
+        self.open_file_browser_at(rel, BrowserFocus::Parent);
     }
 
     /// Open the list at `rel` with the cursor on `focus`, so leaving a file
     /// lands where the user was instead of at the top of the directory.
-    fn open_file_browser_at(&mut self, rel: &str, focus: Option<&str>) {
+    fn open_file_browser_at(&mut self, rel: &str, focus: BrowserFocus<'_>) {
         let rel = rel.trim_matches('/').to_string();
         let root = self.agent.cwd();
         let entries = match list_dir(&root, &rel) {
@@ -2719,17 +2899,26 @@ impl App {
                 return;
             }
         };
-        let focus = focus
-            .and_then(|name| entries.iter().position(|row| row.label == name))
-            .unwrap_or(if rel.is_empty() { 0 } else { 1 });
-        self.overlay = Overlay::FileBrowser {
-            sel: focus,
-            rel,
-            entries,
+        let sel = match focus {
+            BrowserFocus::Parent => 0,
+            BrowserFocus::Entry(name) => entries
+                .iter()
+                .position(|row| row.label == name || row.label.trim_end_matches('/') == name)
+                .unwrap_or(0),
         };
+        self.overlay = Overlay::FileBrowser { sel, rel, entries };
     }
 
-    fn open_file(&mut self, rel: &str, op_tx: &UnboundedSender<OpResult>) {
+    /// One directory up from `rel`, with the cursor on the directory we left.
+    fn browser_up(&mut self, rel: &str) {
+        let (parent, name) = match rel.rsplit_once('/') {
+            Some((parent, name)) => (parent.to_string(), name),
+            None => (String::new(), rel),
+        };
+        self.open_file_browser_at(&parent, BrowserFocus::Entry(name));
+    }
+
+    fn open_file(&mut self, rel: &str, op_tx: &UnboundedSender<OpResult>, from_browser: bool) {
         let path = self
             .agent
             .cwd()
@@ -2758,6 +2947,7 @@ impl App {
                     lines: crate::markdown::plain(&text),
                     scroll: 0,
                     truncated,
+                    from_browser,
                 };
                 if text.len() <= HIGHLIGHT_LIMIT {
                     let tx = op_tx.clone();
@@ -3108,14 +3298,43 @@ fn credential_state(search: &SearchConfig, backend: SearchBackend) -> &'static s
 }
 
 /// Insert one character at the caret of a single-line field.
+/// Longest prefix every candidate starts with, compared by whole characters
+/// so a multi-byte name is never cut in half. `None` when nothing is shared.
+fn shared_prefix<'a>(values: &[&'a str]) -> Option<&'a str> {
+    let first = values.first()?;
+    let mut length = first.chars().count();
+    for value in &values[1..] {
+        let shared = first
+            .chars()
+            .zip(value.chars())
+            .take_while(|(a, b)| a == b)
+            .count();
+        length = length.min(shared);
+    }
+    if length == 0 {
+        return None;
+    }
+    let end = first
+        .char_indices()
+        .nth(length)
+        .map(|(index, _)| index)
+        .unwrap_or(first.len());
+    Some(&first[..end])
+}
+
 fn insert_at(text: &mut String, cursor: &mut usize, c: char) {
+    let mut buffer = [0u8; 4];
+    insert_text_at(text, cursor, c.encode_utf8(&mut buffer));
+}
+
+fn insert_text_at(text: &mut String, cursor: &mut usize, chunk: &str) {
     let byte = text
         .char_indices()
         .nth(*cursor)
         .map(|(index, _)| index)
         .unwrap_or(text.len());
-    text.insert(byte, c);
-    *cursor += 1;
+    text.insert_str(byte, chunk);
+    *cursor += chunk.chars().count();
 }
 
 /// Delete the character before the caret.
@@ -3155,6 +3374,14 @@ fn next_retry_preset(current: u32) -> u32 {
 /// Copy through the platform clipboard API instead of piping bytes into
 /// `clip.exe`, which decodes stdin with the ANSI code page and turns every
 /// non-ASCII character into mojibake on a Chinese Windows.
+fn read_clipboard() -> std::result::Result<String, String> {
+    let mut clipboard =
+        arboard::Clipboard::new().map_err(|err| format!("clipboard unavailable: {err}"))?;
+    clipboard
+        .get_text()
+        .map_err(|err| format!("clipboard is empty or unreadable: {err}"))
+}
+
 fn copy_to_clipboard(text: &str) -> std::result::Result<(), String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|err| format!("clipboard unavailable: {err}"))?;
@@ -3305,6 +3532,7 @@ mod tests {
             lines: vec![Line::from("x")],
             scroll: 0,
             truncated: false,
+            from_browser: true,
         };
         runtime
             .block_on(app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), &tx))
@@ -4038,5 +4266,196 @@ mod tests {
             })
             .collect();
         assert_eq!(shown.len(), 3, "{shown:?}");
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &tx))
+            .unwrap();
+    }
+
+    fn typed(app: &App) -> String {
+        app.input.iter().collect()
+    }
+
+    /// Tab fills in a command instead of sending a literal tab character, and
+    /// it never runs the command: Enter is still the only way to execute.
+    #[test]
+    fn tab_completes_a_command_without_running_it() {
+        let mut app = crate::ui_tests::demo_app();
+        app.entries.clear();
+
+        // One match: the whole name is filled in.
+        app.input = "/set".chars().collect();
+        app.cursor = app.input.len();
+        app.refresh_slash();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "/settings");
+        assert!(matches!(app.overlay, Overlay::None), "menu closes");
+        assert!(app.entries.is_empty(), "Tab must not run the command");
+
+        // Several matches: only the part they share, so nothing typed is lost.
+        app.input = "/l".chars().collect();
+        app.cursor = app.input.len();
+        app.slash_dismissed = false;
+        app.refresh_slash();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "/lsp");
+
+        // A command that still takes an argument stops at the verb.
+        app.input = "/v".chars().collect();
+        app.cursor = app.input.len();
+        app.slash_dismissed = false;
+        app.refresh_slash();
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "/view");
+
+        // Plain text has no completion and keeps every character.
+        app.input = "hello".chars().collect();
+        app.cursor = app.input.len();
+        app.overlay = Overlay::None;
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(typed(&app), "hello");
+    }
+
+    /// `/view` opens a file with no list behind it, so Esc closes the viewer.
+    /// Only a file opened from `/files` goes back to the directory listing.
+    #[test]
+    fn esc_only_returns_to_the_file_list_when_it_came_from_there() {
+        let line = Line::from("x");
+        let mut app = crate::ui_tests::demo_app();
+        app.overlay = Overlay::FileView {
+            path: "Cargo.toml".into(),
+            lines: vec![line.clone()],
+            scroll: 0,
+            truncated: false,
+            from_browser: false,
+        };
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.overlay, Overlay::None),
+            "a /view file has no browser to go back to"
+        );
+
+        app.overlay = Overlay::FileView {
+            path: "Cargo.toml".into(),
+            lines: vec![line],
+            scroll: 0,
+            truncated: false,
+            from_browser: true,
+        };
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.overlay, Overlay::FileBrowser { .. }),
+            "a browsed file goes back to its listing"
+        );
+    }
+
+    /// Walking into a directory puts the cursor on its `..` row, and Esc walks
+    /// back out one level at a time instead of closing the browser.
+    #[test]
+    fn entering_a_directory_selects_the_parent_row() {
+        let workspace = tempfile::tempdir().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        std::fs::create_dir(workspace.path().join("sub")).unwrap();
+        std::fs::write(workspace.path().join("sub").join("note.txt"), "hi\n").unwrap();
+        std::fs::write(workspace.path().join("top.txt"), "hi\n").unwrap();
+        let mut app = crate::ui_tests::demo_app_with(scratch.path(), workspace.path());
+
+        app.open_file_browser("");
+        let row = |app: &App| match &app.overlay {
+            Overlay::FileBrowser { entries, sel, .. } => entries[*sel].label.clone(),
+            _ => panic!("browser closed"),
+        };
+        if let Overlay::FileBrowser { entries, sel, .. } = &mut app.overlay {
+            *sel = entries
+                .iter()
+                .position(|entry| entry.label == "sub/")
+                .expect("the subdirectory is listed");
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(row(&app), "..", "landing on the parent row");
+        if let Overlay::FileBrowser { rel, .. } = &app.overlay {
+            assert_eq!(rel, "sub");
+        } else {
+            panic!("browser closed");
+        }
+
+        // Esc is one step out, with the cursor on the directory we left.
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(row(&app), "sub/");
+        if let Overlay::FileBrowser { rel, .. } = &app.overlay {
+            assert_eq!(rel, "", "back at the workspace root");
+        }
+        press(&mut app, KeyCode::Esc);
+        assert!(
+            matches!(app.overlay, Overlay::None),
+            "the root closes the browser"
+        );
+    }
+
+    /// Changing a setting answers in the footer; it must not add a row to the
+    /// transcript that the user has to read forever.
+    #[test]
+    fn a_settings_change_is_a_toast_not_a_transcript_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = crate::ui_tests::demo_app_in(dir.path());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let before = app.entries.len();
+        app.overlay = Overlay::Settings {
+            page: SettingsPage::Root,
+            sel: 0,
+        };
+        runtime.block_on(app.overlay_confirm(&tx)).unwrap();
+        assert_eq!(
+            app.entries.len(),
+            before,
+            "a setting confirmation is not a transcript entry"
+        );
+        let (toast, error) = app.active_toast().expect("the confirmation is a toast");
+        assert!(toast.contains("cache miss notices"), "{toast}");
+        assert!(!error);
+
+        // The glyphs row toggles the character set and saves it.
+        let index = app
+            .settings_items()
+            .iter()
+            .position(|item| item.value == "glyphs")
+            .expect("glyphs row");
+        app.overlay = Overlay::Settings {
+            page: SettingsPage::Root,
+            sel: index,
+        };
+        let before = app.entries.len();
+        runtime.block_on(app.overlay_confirm(&tx)).unwrap();
+        assert_eq!(app.entries.len(), before);
+        assert_eq!(
+            app.agent.config().tui.glyphs,
+            rustedharness_core::config::Glyphs::Ascii
+        );
+        assert!(crate::render::ascii_glyphs());
+        // Leave the process-wide switch the way the other tests expect it.
+        crate::render::set_ascii_glyphs(false);
+    }
+
+    /// A paste is one block, whatever line breaks it carries: the composer is a
+    /// single line, so a Windows CRLF becomes one space, not two.
+    #[test]
+    fn pasted_text_lands_in_the_composer() {
+        let mut app = crate::ui_tests::demo_app();
+        app.input = "say ".chars().collect();
+        app.cursor = app.input.len();
+        app.paste_text("hello\r\nworld\n!");
+        assert_eq!(typed(&app), "say hello world !");
+        assert_eq!(app.cursor, app.input.len());
+
+        // Pasted control characters would corrupt the row layout.
+        app.input.clear();
+        app.cursor = 0;
+        app.paste_text("a\u{1b}[31mb\u{0}c");
+        assert_eq!(typed(&app), "a [31mb c");
     }
 }

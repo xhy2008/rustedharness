@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossterm::cursor::{self, MoveTo};
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::{
@@ -55,16 +56,33 @@ pub async fn run(config: Config, cwd: PathBuf, resume: Option<String>) -> Result
     // punctuation) makes the terminal scroll, after which every diff lands on
     // the wrong row and the screen fills with orphaned characters. Turn it off
     // for the whole session and restore it on the way out.
-    let _ = execute!(stdout, EnableMouseCapture, DisableLineWrap);
+    // Mouse capture: wheel + drag selection, and it is also why a right click
+    // never reaches the console's own paste (the app handles it instead).
+    // Bracketed paste: without it the console does not mark pasted text, so
+    // ctrl+v/v right-click paste arrives as a burst of key events or not at
+    // all; with it crossterm reports one `Event::Paste`.
+    let _ = execute!(
+        stdout,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        DisableLineWrap
+    );
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = execute!(std::io::stdout(), EnableLineWrap);
+        let _ = execute!(
+            std::io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            EnableLineWrap
+        );
         previous_hook(info);
     }));
     // Decide once, before the first frame, how this terminal draws
     // ambiguous-width glyphs; every layout decision follows it.
     let ambiguous_wide = ambiguous_setting();
     render::set_ambiguous_wide(ambiguous_wide);
+    let ascii = config.tui.glyphs == rustedharness_core::config::Glyphs::Ascii;
+    render::set_ascii_glyphs(ascii);
     tracing::debug!(ambiguous_wide, "terminal ambiguous-width measurement");
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -96,7 +114,12 @@ pub async fn run(config: Config, cwd: PathBuf, resume: Option<String>) -> Result
 
     stop.store(true, Ordering::Relaxed);
     graceful_shutdown(&app.agent).await;
-    let _ = execute!(stdout, DisableMouseCapture, EnableLineWrap);
+    let _ = execute!(
+        stdout,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        EnableLineWrap
+    );
     ratatui::restore();
     result
 }

@@ -619,6 +619,14 @@ impl Agent {
         self.reload_config()
     }
 
+    /// Which characters the TUI draws borders and rules with. Rendering reads
+    /// it from the config on every frame, so only a save is needed.
+    pub fn set_tui_glyphs(&self, glyphs: crate::config::Glyphs) -> Result<()> {
+        self.config()
+            .save_setting(&["tui", "glyphs"], json!(glyphs.label()))?;
+        self.reload_config()
+    }
+
     pub fn cancel(&self) {
         self.cancel_token.lock().unwrap().cancel();
         // Interrupt cascade: all live process groups die with the turn.

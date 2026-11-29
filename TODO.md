@@ -1,5 +1,52 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：TUI 六个问题（粘贴、/view 的 Esc、/files 光标、Tab 补全、设置提示、字体缺失）（2026-11-29）
+
+用户在一台缺中文字体的 Windows 机器上试用后报的，逐条：
+
+1. **Ctrl+V 与右键都不能粘贴**。两个原因叠在一起：没开 bracketed paste，所以终端
+   不会把粘贴标成 `Event::Paste`（crossterm 根本发不出来）；而鼠标捕获又把右键事件
+   吃掉了，conhost 自己的"右键粘贴"永远收不到。现在启动时 `EnableBracketedPaste`
+   并在退出/panic 时关掉；`ctrl+v`（含 `ctrl+shift+v`）和右键按下都直接读系统剪贴板
+   （`arboard::get_text`），再走同一个 `paste_text`：CRLF 合成一个空格（composer 是
+   单行），其他控制字符变空格。粘贴目标跟着焦点走：主输入框、model/session 过滤框、
+   web search 密钥框、add-model 的当前字段。**实机 pty 验证过**：`ESC[200~…ESC[201~`
+   进 composer，`ctrl+v`/右键从真实剪贴板贴进了 URL。
+2. **`/view` 按 Esc 回到文件列表**。`Overlay::FileView` 新增 `from_browser`：只有从
+   `/files` 进去的文件，Esc 才回到"它所在目录的列表并选中它"；`/view x` 没有背后的
+   列表，Esc 就是关闭。左箭头仍然是"在目录里看这个文件"（两种打开方式都适用）。
+3. **`/files` 进入下一级目录时选中的是第一个条目**（`sel = 1`），要按一下上箭头才
+   到 `..`。现在进入目录就落在 `..` 上（`BrowserFocus::Parent`），并且**在子目录里按
+   Esc 是"上一层"**（光标落在刚离开的那个目录上），只有工作区根目录的 Esc 才关闭。
+   `..` 回车也是走上层并选中来源目录，不再丢失位置。
+4. **Tab 不补全命令**。`tab_complete`：菜单开着就取高亮那一行（命令名/`/lsp install`
+   的服务器 id），不执行；只填到 `<` 之前（`/view <path>` → `/view`）。菜单没开时算
+   最长公共前缀，只有一个匹配就整名补上——两种情况都只会**加**字符，不会删用户打的东西。
+   add-model 向导里的 Tab 仍是切字段。
+5. **改设置会在消息列表里留一行持久提示**。设置确认（429 重试、图片尺寸、终端、cache
+   miss 提示、web search、strip/thinking/content、阈值）全部从 `notice()`（转录条目）
+   改成 `toast()`（底部状态行，约 1.9 s 消失）。错误仍然是转录里的条目，因为它们要留下。
+6. **字体缺失导致边框像像素、字符破碎**。这是唯一没法"修"的一条：TUI 只写单元格，字体
+   是终端的事，程序装不了字体。能做的是不要假设字体有那些字形：新增 `tui.glyphs`
+   （`unicode` 默认 / `ascii`），`/settings` 有一行、立即生效。ascii 模式用 `+ - |`
+   画框（ratatui 自带的 `PLAIN` 其实还是制表符，所以自己拼了 `border::Set`）、用 `-`
+   画分隔线、折叠枝 `└`→`-`、`¥`→`CNY `，并把所有 ambiguous 字符按 ASCII 折掉
+   （`sanitize` 的 `fold` 条件加上 ascii 开关）。**实机 pty 验证**：`tui.glyphs=ascii`
+   时首帧就是 `+---...---+` / `|>  Ask anything...|`。
+
+测试（TUI 51 → 57）：`tab_completes_a_command_without_running_it`、
+`esc_only_returns_to_the_file_list_when_it_came_from_there`、
+`entering_a_directory_selects_the_parent_row`（进入 → `..`；Esc → 上一层并选中来源目录；
+再 Esc → 关闭）、`a_settings_change_is_a_toast_not_a_transcript_row`（含 glyphs 行）、
+`pasted_text_lands_in_the_composer`（CRLF 合并、控制字符清理）、
+`ascii_glyphs_draw_the_frame_out_of_plain_characters`（渲染后读缓冲区断言 `+-`、无 `╭`/`─`）。
+变异验证：把 `BrowserFocus::Parent` 改回 1、把 Esc 改成永远回列表、让 `complete_with`
+不填输入框、把一条确认改回 `notice()`、让 `border()` 永远返回 ROUNDED —— 五处各自变红。
+因为边框/折叠字符是进程级开关，`glyph_lock()` 现在同时串行化 ambiguous 与 ascii 两组测试。
+
+验证：`cargo test --workspace` 全绿（core 235、tui 57）、`clippy -D warnings` 干净、
+`web-ui-test.py` 114/114。
+
 ## 已完成：Windows 全新构建的 4 条 cargo 警告（2026-11-29）
 
 新版本 cargo 默认打开了 `cargo::unused_dependencies` 和

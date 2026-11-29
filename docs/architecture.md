@@ -423,6 +423,19 @@ snapshot on attach and the session is shut down on disconnect. The GUI starts
 the same web server on an ephemeral loopback port and opens a Tauri window at
 that URL.
 
+The TUI writes cells; the terminal decides which font draws them. Two things
+follow. First, every glyph the layout measures must be a glyph the terminal
+agrees with, which is why ambiguous-width characters are folded to ASCII when
+the console renders them double (measured once at startup, `RH_AMBIWIDTH`
+overrides) and why nothing decorative is assumed to exist. Second, a console
+whose font has no box-drawing or braille glyphs cannot be repaired from inside
+the process: `tui.glyphs = ascii` draws the frame with `+ - |`, uses `-` for
+rules and folds the rest, and `/settings` applies it live. Paste is the same
+kind of boundary: the app enables bracketed paste so crossterm can report one
+`Event::Paste`, and because mouse capture stops the console from ever seeing a
+right click, the application reads the clipboard itself for `ctrl+v` and for a
+right-button press.
+
 ## Testing
 
 Unit tests live beside the modules. They cover path escapes (including

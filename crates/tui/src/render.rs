@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 
 use rustedharness_core::config::CredentialKind;
@@ -205,6 +205,58 @@ pub fn ambiguous_is_wide() -> bool {
     AMBIGUOUS_IS_WIDE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether decoration is drawn with ASCII only.
+///
+/// Set from `tui.glyphs` (or `RH_GLYPHS`). Unicode is the default because it
+/// looks better; ASCII exists for terminals whose font has no box-drawing or
+/// braille glyphs, where those cells come out as tofu, as a bitmap fallback or
+/// one column wider than measured, which is what a "broken border" is.
+static ASCII_GLYPHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_ascii_glyphs(ascii: bool) {
+    ASCII_GLYPHS.store(ascii, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn ascii_glyphs() -> bool {
+    ASCII_GLYPHS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Frame characters: rounded in unicode, `+ - |` in ascii. ratatui's own
+/// `PLAIN` set is still box drawing, so the ascii frame is spelled out here.
+fn border() -> ratatui::symbols::border::Set<'static> {
+    if !ascii_glyphs() {
+        return ratatui::symbols::border::ROUNDED;
+    }
+    ratatui::symbols::border::Set {
+        top_left: "+",
+        top_right: "+",
+        bottom_left: "+",
+        bottom_right: "+",
+        vertical_left: "|",
+        vertical_right: "|",
+        horizontal_top: "-",
+        horizontal_bottom: "-",
+    }
+}
+
+/// The stub drawn in front of a folded entry's peek line.
+fn branch() -> &'static str {
+    if ascii_glyphs() {
+        "    - "
+    } else {
+        "    \u{2514} "
+    }
+}
+
+/// Horizontal rule character for the same two modes.
+fn rule_char() -> &'static str {
+    if ascii_glyphs() {
+        "-"
+    } else {
+        "\u{2500}"
+    }
+}
+
 fn narrow(c: char) -> Option<&'static str> {
     Some(match c {
         '\u{2190}' => "<-",
@@ -247,7 +299,7 @@ fn narrow(c: char) -> Option<&'static str> {
 /// blank, which is exactly how orphaned characters survive every repaint.
 /// Expand tabs, keep newlines, drop every other control character.
 pub(crate) fn sanitize(text: &str) -> Cow<'_, str> {
-    let fold = ambiguous_is_wide();
+    let fold = ambiguous_is_wide() || ascii_glyphs();
     if !text
         .chars()
         .any(|c| (c.is_control() && c != '\n') || (fold && is_ambiguous(c)))
@@ -474,11 +526,11 @@ fn entry_lines(entry: &Entry, width: usize) -> Vec<Line<'static>> {
             lines
         }
         EntryKind::Compaction => {
-            let rule = format!("── {} ", title);
+            let rule = format!("{0}{0} {1} ", rule_char(), title);
             let pad = width.saturating_sub(display_width(&rule)).min(width);
             let mut lines = vec![Line::from(vec![
                 Span::styled(rule, style(FAINT)),
-                Span::styled("─".repeat(pad), style(FAINT)),
+                Span::styled(rule_char().repeat(pad), style(FAINT)),
             ])];
             let summary: String = body.chars().take(400).collect();
             for raw in summary.lines() {
@@ -547,7 +599,7 @@ fn tool_lines(
             .find(|line| !line.trim().is_empty())
             .unwrap_or_default();
         let mut peek = vec![
-            Span::styled("    └ ", style(FAINT)),
+            Span::styled(branch(), style(FAINT)),
             Span::styled(
                 clip(preview.trim_end(), width.saturating_sub(12)),
                 body_style,
@@ -674,7 +726,7 @@ fn draw_transcript(app: &mut App, frame: &mut Frame, area: Rect) {
 fn draw_editor(app: &App, frame: &mut Frame, area: Rect) -> Option<Position> {
     let accent = if app.busy { ACCENT } else { BORDER };
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(accent));
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -927,12 +979,15 @@ fn clip_line(line: Line<'static>, width: u16) -> Line<'static> {
 }
 
 fn format_cost(cost: f64) -> String {
+    // The yen sign is ambiguous width in a CJK console; spelling it out keeps
+    // the footer columns where the layout put them.
+    let unit = if ascii_glyphs() { "CNY " } else { "\u{00a5}" };
     if cost == 0.0 {
-        "¥0".to_string()
+        format!("{unit}0")
     } else if cost < 0.01 {
-        format!("¥{cost:.4}")
+        format!("{unit}{cost:.4}")
     } else {
-        format!("¥{cost:.2}")
+        format!("{unit}{cost:.2}")
     }
 }
 
@@ -976,7 +1031,7 @@ fn draw_consent(app: &App, frame: &mut Frame, body: Rect) {
     };
     frame.render_widget(Clear, area);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(YELLOW))
         .style(Style::default().bg(BG_BASE))
         .title(Line::from(Span::styled(" download ", style(YELLOW))))
@@ -1032,6 +1087,7 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
             lines,
             scroll,
             truncated,
+            ..
         } => {
             let height = body.height.saturating_sub(1).max(4);
             let area = Rect {
@@ -1057,7 +1113,7 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
                 .collect();
             let flag = if *truncated { " (truncated)" } else { "" };
             let block = Block::bordered()
-                .border_type(BorderType::Rounded)
+                .border_set(border())
                 .border_style(style(BORDER))
                 .style(Style::default().bg(BG_BASE))
                 .title(Line::from(vec![
@@ -1176,12 +1232,27 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
                 kv("ctrl+t", "show/hide the todo list"),
                 kv("ctrl+f", "file browser"),
                 kv("ctrl+m", "toggle mouse capture (off = native select)"),
+                kv("tab", "complete a command"),
+                kv("ctrl+v", "paste the clipboard"),
+                kv("right click", "paste the clipboard"),
                 kv("click", "fold/unfold a tool or thinking block"),
                 kv("drag", "linear selection, copied on release"),
                 kv("pgup/pgdn", "scroll transcript"),
                 Line::from(""),
                 kv("/", "command list"),
                 Line::from(""),
+                Line::from(vec![
+                    Span::styled("glyphs ", style(FAINT)),
+                    Span::styled(
+                        if ascii_glyphs() {
+                            "ascii - frame drawn with + - |"
+                        } else {
+                            "unicode - rounded frame"
+                        },
+                        style(DIM),
+                    ),
+                    Span::styled("   /settings", style(FAINT)),
+                ]),
                 Line::from(vec![
                     Span::styled("ambiguous width ", style(FAINT)),
                     Span::styled(
@@ -1290,7 +1361,7 @@ fn draw_file_browser(
     sel: usize,
 ) {
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(DIM))
         .title(Span::styled(format!(" {title} "), style(ACCENT)));
     let inner = block.inner(body);
@@ -1397,7 +1468,7 @@ fn panel(frame: &mut Frame, body: Rect, height: u16, title: Option<Line<'static>
     };
     frame.render_widget(Clear, area);
     let mut block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(BORDER))
         .style(Style::default().bg(BG_BASE))
         .padding(ratatui::widgets::Padding::new(1, 1, 0, 0));
@@ -1415,7 +1486,7 @@ fn panel(frame: &mut Frame, body: Rect, height: u16, title: Option<Line<'static>
 fn draw_add_model(frame: &mut Frame, body: Rect, state: &AddModelState) {
     frame.render_widget(Clear, body);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(BORDER))
         .style(Style::default().bg(BG_BASE))
         .padding(ratatui::widgets::Padding::new(1, 1, 0, 0))
@@ -1637,7 +1708,7 @@ fn draw_picker(
     ))
     .right_aligned();
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_set(border())
         .border_style(style(BORDER))
         .style(Style::default().bg(BG_BASE))
         .title(title_line)
