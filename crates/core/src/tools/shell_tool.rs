@@ -131,9 +131,8 @@ impl Tool for AwaitTool {
     }
 
     fn description(&self) -> String {
-        "Wait for a background process started by the shell tool. Always returns the \
-         sanitized screen and stats; on timeout the process is left alive and status is \
-         \"running\". Unknown pids report the live pid list."
+        "Wait for a background process started by the shell tool. Returns the sanitized \
+         screen and stats; on timeout the process stays alive with status \"running\"."
             .to_string()
     }
 

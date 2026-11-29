@@ -1100,12 +1100,7 @@ pub fn readable_error(raw: &str) -> String {
     let error = value.get("error").unwrap_or(&value);
     let message = match error {
         Value::String(text) => text.clone(),
-        object => ["message", "detail", "error", "title"]
-            .iter()
-            .filter_map(|key| object.get(*key))
-            .find_map(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
+        object => find_message(object, 4).unwrap_or_default(),
     };
     if message.is_empty() {
         return raw.to_string();
@@ -1117,6 +1112,27 @@ pub fn readable_error(raw: &str) -> String {
     match status {
         Some(code) => format!("HTTP {code}: {message}"),
         None => message,
+    }
+}
+
+/// First human-readable string under `message`/`detail`/`error`/`title`, at any
+/// nesting depth. Gateways wrap the useful sentence differently: llama.cpp puts
+/// it under `error`, this provider under `detail.error`, some under `detail`.
+fn find_message(value: &Value, depth: usize) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Object(map) => {
+            for key in ["message", "detail", "error", "title"] {
+                if let Some(found) = map.get(key).and_then(|v| find_message(v, depth - 1)) {
+                    return Some(found);
+                }
+            }
+            None
+        }
+        _ => None,
     }
 }
 

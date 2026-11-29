@@ -13,13 +13,10 @@ use crate::tools::{parse_args, schema_of, Tool, ToolContext, ToolOutput};
 pub struct LspArgs {
     /// Operation to perform.
     pub op: LspOp,
-    /// Server id for `install`/`restart`, e.g. rust-analyzer. `lsp` with
-    /// `op="install"` needs the user to approve the download; the call waits
-    /// for that answer.
+    /// Server id for `install`/`restart`, e.g. rust-analyzer.
     #[serde(default)]
     pub server: Option<String>,
-    /// Path relative to the workspace root (or absolute inside it). Required
-    /// for every op except `install` and `restart`.
+    /// Path relative to the workspace root (or absolute inside it).
     #[serde(default)]
     pub path: Option<String>,
     /// 1-based line. Required for position-based operations.
@@ -60,17 +57,10 @@ impl Tool for LspTool {
 
     fn description(&self) -> String {
         "Code intelligence via a language server (precise) or the built-in \
-         name-based index (fallback). Ops: definition, type_definition, \
-         implementation, references, hover, document_symbols, \
-         workspace_symbols, call_hierarchy, rename, diagnostics. Results are \
-         annotated with match=\"lsp-precise\" or match=\"name-based\". Rename \
-         is a dry-run preview unless apply=true. After edits, diagnostics are \
-         injected automatically by the edit/write tools. Two more ops manage \
-         servers and take `server` instead of `path`: install downloads the \
-         newest release of a registry server (the user is asked to approve it \
-         and the call waits for the answer; it fails with \
-         E_LSP_CONSENT_DECLINED if refused), restart replaces a running server \
-         and waits for it to be ready."
+         name-based index (fallback); results are annotated with \
+         match=\"lsp-precise\" or match=\"name-based\". rename previews unless \
+         apply=true. `install`/`restart` manage servers and take `server` \
+         instead of `path`."
             .to_string()
     }
 

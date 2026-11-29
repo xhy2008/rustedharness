@@ -14,14 +14,11 @@ use crate::tools::{append_diagnostics, parse_args, schema_of, Tool, ToolContext,
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PatchFileArgs {
     pub path: String,
-    /// First line of the range: the anchor `read` printed for it (`12#AB`), or
-    /// a bare line number (`12`).
+    /// First line of the range.
     pub pos: String,
-    /// Last line of the range, inclusive. Repeat the same line as `pos` for a
-    /// one-line change.
+    /// Last line of the range, inclusive.
     pub end: String,
-    /// The new content, one entry per line, exactly as it should appear in the
-    /// file. Pass `[]` to delete the range.
+    /// The new content; `[]` deletes the range.
     pub lines: Vec<String>,
 }
 
@@ -43,26 +40,21 @@ impl Tool for PatchTool {
     }
 
     fn description(&self) -> String {
-        "Change a file by line: {files: [{path, pos, end, lines}], dry_run?}. This is the \
-         cheapest way to edit code you have just read - address the lines, do not retype \
-         the old text.\n\
-         - pos: first line of the range. Copy the anchor `read` printed for that line, \
-         e.g. `12#AB` (the part before `|`).\n\
-         - end: last line of the range, inclusive. Required; for a one-line change repeat \
-         the same line.\n\
-         - lines: the new content, one line per entry, exactly as it should appear in the \
-         file - no `12#AB|` prefix from read and no diff markers. Pass `[]` to delete the \
-         range.\n\
-         - files: one entry per change; the same path may appear several times, so a \
-         refactor that touches several places is one call.\n\
-         Every change is validated against the file as it is on disk now, before anything \
-         is written: a stale anchor rejects the whole call with E_STALE_ANCHOR and the \
-         current anchor table, and nothing is written. Returns a unified diff per file, \
-         the fresh anchors for what was written, and LSP diagnostics when available.\n\
+        "Change a file by line: {files: [{path, pos, end, lines}], dry_run?}. Address the \
+         lines `read` printed; never retype the old text.\n\
+         - pos/end: first and last line of the range, inclusive, each with the anchor \
+         `read` printed for it (`12#AB`, the part before `|`) or a bare number. Repeat the \
+         same line for a one-line change.\n\
+         - lines: the new content, one entry per line, exactly as it should appear - no \
+         `12#AB|` prefix, no diff markers. `[]` deletes the range.\n\
+         - files: one entry per change; the same path may repeat (bottom-up, all or \
+         nothing).\n\
+         Every entry is validated against the file on disk before anything is written: a \
+         stale anchor rejects the whole call (E_STALE_ANCHOR, fresh table returned).\n\
          Example - replace lines 12-14 with two lines:\n\
          {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"14#CD\",\"lines\":[\"fn a() {\",\"    b();\"]}]}\n\
-         Example - insert one line after line 12 (repeat line 12, then add the new line):\n\
-         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 exactly as read>\",\"// new line\"]}]}\n\
+         Example - insert after line 12 (repeat line 12, then add the new line):\n\
+         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 as read>\",\"// new line\"]}]}\n\
          Example - delete lines 12-14:\n\
          {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"14#CD\",\"lines\":[]}]}"
             .to_string()

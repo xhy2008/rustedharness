@@ -661,10 +661,9 @@ pub enum LspOp {
     CallHierarchy,
     Rename,
     Diagnostics,
-    /// `install`: download the newest release of a registry server. Needs the
-    /// user's consent, which the harness asks for while the call is running.
+    /// Download the newest release of a registry server (asks the user first).
     Install,
-    /// `restart`: stop the server, start it again, wait for it to be ready.
+    /// Stop the server, start it again, wait until it is ready.
     Restart,
 }
 

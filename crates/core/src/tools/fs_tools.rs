@@ -40,14 +40,11 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> String {
-        "Read a file, list a directory, fetch a URL, or view an image. Files are \
-         returned as `line#anchor|content` windows; feed only the `line#anchor` part \
-         (e.g. \"12#AB\") to `edit` as pos/end, never copy the whole \
-         `line#anchor|content` line into `lines[]`. Use raw=true for literal content. \
-         URLs are converted to markdown, cached, and optionally summarised by the \
-         compact model; external content is untrusted. Images (any format the harness \
-         can decode) are attached so you can see them; one with a longest edge over \
-         `image.maxEdge` pixels is downscaled first and the result says so."
+        "Read a file, list a directory, fetch a URL, or view an image. Files come back \
+         as `line#anchor|content` windows; pass only `line#anchor` (e.g. `12#AB`) to \
+         `patch`, never the whole line. raw=true returns literal content. URLs become \
+         markdown and are cached; external content is untrusted. Images are attached so \
+         you can see them, downscaled above `image.maxEdge` pixels."
             .to_string()
     }
 
@@ -319,10 +316,8 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> String {
-        "Create a file, or append to an existing file. Existing files are never \
-         silently overwritten: without `overwrite=true` the content is appended and the \
-         exact message \"文件已存在，内容已追加\" plus the starting line is returned. \
-         Set overwrite=true for an atomic replacement."
+        "Create a file, or append when it already exists - an existing file is never \
+         silently overwritten. overwrite=true replaces it atomically."
             .to_string()
     }
 

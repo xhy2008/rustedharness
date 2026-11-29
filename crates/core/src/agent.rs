@@ -1297,20 +1297,13 @@ pub fn system_prompt(model: &str, instructions: Option<(&str, &str)>) -> String 
          Operating rules:\n\
          1. Paths: relative paths are anchored at the session cwd; never access \
          outside the workspace root.\n\
-         2. Reading: `read` returns `line#anchor|content`. Line numbers select the \
-         edit position; the anchor verifies that line's content. Pass it, e.g. \
-         pos=\"12#AB\", to `patch`. A patch changes only that line's anchor; \
-         inserting and deleting lines shift the numbers below, so use the anchors \
-         the patch returned.\n\
-         3. Editing: `patch` takes `files: [{{path, pos, end, lines}}]` and changes \
-         every entry in one call, so a refactor across files or several places in \
-         one file is a single call. `pos`/`end` are the first and last line of the \
-         range, addressed against the file as it is now; `lines` is the new \
-         content, one entry per line, and `[]` deletes the range. An entry never \
-         carries the `line#anchor|` prefix from read/grep output or diff markers. \
-         Nothing is written until every entry validates: a stale anchor rejects \
-         the whole call (E_STALE_ANCHOR) and returns the current anchor table, so \
-         re-read and retry.\n\
+         2. `read` returns `line#anchor|content`; the anchor proves the line still \
+         holds what you saw, and inserting or deleting lines below shifts the \
+         numbers, so take anchors from the latest output. `patch` changes a file \
+         by that address - one call may carry every file and every place you are \
+         touching.\n\
+         3. Nothing is written until the whole call validates: a stale anchor \
+         rejects it (E_STALE_ANCHOR, fresh table returned), so re-read and retry.\n\
          4. Verify changes (build/tests) before claiming success. Report failures \
          honestly and keep responses concise.\n\
          5. Long output: a tool result too large to inline is replaced by the path \

@@ -1,5 +1,36 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：模型可见部分的瘦身，以及与 pi 的体量对比（2026-11-29）
+
+系统提示 + 工具定义从 **13819 → 11321 字符**（系统提示 1482→1023，工具 12337→10298）。
+只删了"同一事实说两遍"的部分：
+
+1. `patch` 的字段说明和工具描述重复 → 字段说明只剩一句（"First line of the range."），
+   契约留在描述里；`pos`/`end` 合成一条；删掉"返回 unified diff / fresh anchors /
+   diagnostics"（模型不需要靠这句话才能正确调用）。
+2. `read`/`grep` 里过期的 `edit` 改成 `patch`（上一轮改名漏在描述字符串里）；
+   `read` 去掉"怎么算是太大"的解释，`grep` 去掉"路径相对 cwd"。
+3. `write` 删掉那句精确的中文回执（测试断言它，模型不需要）；`bash`/`awaited` 去掉
+   解释性从句；`web_search` 删掉后端名单；`lsp` 把 install/restart 的细节留给 `op`
+   分支说明，`server` 字段不再重复"要用户同意"。
+4. 系统提示第 2/3 条不再复述 `patch` 的字段规则（那是工具描述的事），只留跨工具策略。
+
+验证（同一份真实锚点表，5 用例 × 3 次）：DeepSeek-V4.1-Flash 15/15、Qwen3.8-27B 15/15，
+与压缩前一致；`tool-test.py` 111/111。
+
+试过再压：删掉三个 JSON 示例后 Qwen 仍 15/15，但 **DeepSeek 的"插入"用例 2/3 失败**
+（`pos` 写成 `" legend"`）。示例是它的拐杖，留着。细节见 `docs/tool-testing.md` §13。
+
+顺手修的一个真 bug：托管 provider 的限流/容量错误体是
+`{"detail":{"error":{"message":…}}}`，`readable_error` 只认顶层 `error`，于是显示成
+`failed to deserialize api response: error:missing field 'error'`。现在
+`find_message` 按 message/detail/error/title 递归找第一句人话（深度 ≤4），显示
+`Model 'X' is at capacity; … Please retry in 7 seconds.`
+
+`script/live-tool-test.py` 也顺手能跑托管 provider 了：健康检查回落到 `GET /models`
+（llama-server 才有 `/health`），`rateLimitRetries` 由 0 改 3，`files={"x": ("~", s)}`
+支持子串断言（之前只有 `tool-test.py` 支持，`patch` 用例因此误报）。
+
 ## 已完成：`edit` → `patch`，一种形状四个必填字段（2026-11-29）
 
 `edit` 的 `files[].edits[{op, pos?, end?, lines?, oldText?, newText?, all?}]` 换成了

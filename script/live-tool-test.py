@@ -168,7 +168,7 @@ def write_config(base_url, model):
         # A small model can loop on a tool it does not understand; the point of
         # this suite is the call itself, so stop the turn early instead of
         # filling the context and waiting minutes for the 400.
-        "agent": {"rateLimitRetries": 0, "maxTurns": 8},
+        "agent": {"rateLimitRetries": 3, "maxTurns": 8},
         "shell": {"maxOutputBytes": 32 * 1024},
     }, indent=2))
 
@@ -267,7 +267,12 @@ def run_case(case, base_url, model):
     for rel, body in case.get("files", {}).items():
         path = WS / rel
         got = path.read_text() if path.exists() else None
-        if got != body:
+        # ("~", text) means "contains", the same convention as tool-test.py.
+        if isinstance(body, tuple) and body[0] == "~":
+            if got is None or body[1] not in got:
+                ok = False
+                detail += f" {rel}={got!r}"
+        elif got != body:
             ok = False
             detail += f" {rel}={got!r}"
 
@@ -335,15 +340,23 @@ def main():
 
 
 def health(base_url):
+    """llama-server has /health; a hosted provider only has /models."""
     import urllib.request
     root = base_url.rstrip("/")
     if root.endswith("/v1"):
         root = root[:-3]
-    try:
-        with urllib.request.urlopen(root + "/health", timeout=5) as response:
-            return response.status == 200
-    except Exception:
-        return False
+    api = base_url.rstrip("/") + "/models"
+    request = urllib.request.Request(api)
+    key = os.environ.get("RH_LIVE_KEY")
+    if key:
+        request.add_header("Authorization", "Bearer " + key)
+    for url, sent in ((root + "/health", None), (api, request)):
+        try:
+            with urllib.request.urlopen(sent or url, timeout=10) as response:
+                return response.status == 200
+        except Exception:
+            continue
+    return False
 
 
 if __name__ == "__main__":
