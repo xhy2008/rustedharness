@@ -29,7 +29,7 @@ use crate::session::{
 use crate::shell::ShellSpec;
 use crate::token::UsageTracker;
 use crate::tools::todo::TodoStore;
-use crate::tools::{NoopTracker, ToolContext, ToolOutput, ToolRegistry};
+use crate::tools::{NoopTracker, PreparedCall, ToolContext, ToolRegistry};
 use crate::web::WebTools;
 
 pub struct Agent {
@@ -926,45 +926,33 @@ impl Agent {
             // enforce.
             let mut images: Vec<crate::provider::ImagePart> = Vec::new();
             let mut image_notes: Vec<String> = Vec::new();
-            for call in &calls {
-                if token.is_cancelled() {
-                    break;
-                }
-                let parsed = serde_json::from_str::<Value>(&call.function.arguments);
-                let event_args = match &parsed {
-                    Ok(value) => value.clone(),
-                    Err(_) => json!({ "invalid_json": call.function.arguments }),
-                };
+            // Decode every call first and announce the whole batch before any
+            // of it runs: the calls are independent decisions from one assistant
+            // message, and the UI can only show them as a batch if it hears
+            // about them as one.
+            let prepared: Vec<PreparedCall> = calls.iter().map(prepare_call).collect();
+            for call in &prepared {
                 let _ = self.events.send(HarnessEvent::ToolCall {
-                    id: call.id.clone(),
-                    name: call.function.name.clone(),
-                    arguments: event_args,
+                    id: call.call.id.clone(),
+                    name: call.call.function.name.clone(),
+                    arguments: call.args.clone(),
                 });
-                let output = match parsed {
-                    Ok(Value::Object(map)) => {
-                        let call_ctx = ctx.for_call(&call.id, &call.function.name);
-                        registry
-                            .run(&call.function.name, &call_ctx, Value::Object(map))
-                            .await
-                    }
-                    Ok(_) => ToolOutput {
-                        content: HarnessError::tool(
-                            "E_INVALID_ARGUMENT",
-                            "tool arguments must be a JSON object",
-                        )
-                        .to_model_json(),
-                        is_error: true,
-                        ..Default::default()
-                    },
-                    Err(err) => ToolOutput {
-                        content: HarnessError::tool(
-                            "E_INVALID_ARGUMENT",
-                            format!("arguments are not valid JSON: {err}"),
-                        )
-                        .to_model_json(),
-                        is_error: true,
-                        ..Default::default()
-                    },
+            }
+            let outputs = registry.run_batch(&ctx, &prepared, &token).await;
+            for (call, output) in prepared.iter().zip(outputs) {
+                let call = &call.call;
+                let Some(output) = output else {
+                    // Cancelled before this call started. The card exists in the
+                    // UI, so resolve it; the transcript is left alone, exactly as
+                    // before, because a cancelled turn does not continue.
+                    let _ = self.events.send(HarnessEvent::ToolResult {
+                        id: call.id.clone(),
+                        name: call.function.name.clone(),
+                        ok: false,
+                        content: "turn cancelled before this call ran".to_string(),
+                        metadata: Some(json!({ "code": "E_CANCELLED" })),
+                    });
+                    continue;
                 };
                 let content = if registry.spills_long_output(&call.function.name) {
                     crate::spill::inline_or_spill(&call.function.name, &call.id, &output.content)
@@ -1278,6 +1266,29 @@ pub const RATE_LIMIT_RETRY_INTERVAL: std::time::Duration = std::time::Duration::
 /// language-server answer. They are cut instead of spilled: the model asked for
 /// the content itself, and a log file would only make it fetch the same bytes
 /// twice. At 256k characters this is well above every such tool's own window.
+/// Decode one call's arguments. Anything that is not a JSON object cannot be
+/// run, but the call still gets an answer of its own (`E_INVALID_ARGUMENT`)
+/// instead of being dropped.
+fn prepare_call(call: &crate::provider::ToolCall) -> PreparedCall {
+    match serde_json::from_str::<Value>(&call.function.arguments) {
+        Ok(Value::Object(map)) => PreparedCall {
+            call: call.clone(),
+            args: Value::Object(map),
+            problem: None,
+        },
+        Ok(other) => PreparedCall {
+            call: call.clone(),
+            args: other,
+            problem: Some("tool arguments must be a JSON object".to_string()),
+        },
+        Err(err) => PreparedCall {
+            call: call.clone(),
+            args: json!({ "invalid_json": call.function.arguments }),
+            problem: Some(format!("arguments are not valid JSON: {err}")),
+        },
+    }
+}
+
 fn truncate_tool_output(content: &str) -> String {
     const MAX_CHARS: usize = 256_000;
     if content.chars().count() <= MAX_CHARS {
@@ -1324,6 +1335,7 @@ mod tests {
     use super::*;
     use crate::provider::{FunctionCall, ToolCall, Usage};
     use async_trait::async_trait;
+    use std::time::Duration;
 
     struct Fake {
         calls: std::sync::atomic::AtomicUsize,
@@ -2146,5 +2158,188 @@ mod tests {
         assert!(prompt.contains("line#anchor|content"));
         assert!(prompt.contains("E_STALE_ANCHOR"));
         assert!(prompt.contains("test-model"));
+    }
+
+    /// Serves one page per connection after `delay`, so two fetches started
+    /// together finish in one delay instead of two.
+    async fn slow_page_server(delay: Duration) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut request = vec![0u8; 4096];
+                    let _ = socket.read(&mut request).await;
+                    tokio::time::sleep(delay).await;
+                    let body = "slow page\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\
+                         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        format!("http://{address}")
+    }
+
+    /// Two fetches in one assistant message, then a plain answer.
+    struct TwoFetches {
+        base: String,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Backend for TwoFetches {
+        async fn stream_chat(
+            &self,
+            _request: ChatRequest,
+            _sink: Option<UnboundedSender<StreamEvent>>,
+            _cancel: CancellationToken,
+        ) -> Result<Completion> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                return Ok(Completion {
+                    content: "done".into(),
+                    finish_reason: Some("stop".into()),
+                    ..Default::default()
+                });
+            }
+            let read = |id: &str, path: String| ToolCall {
+                id: id.to_string(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: "read".into(),
+                    arguments: json!({ "path": path }).to_string(),
+                },
+            };
+            Ok(Completion {
+                tool_calls: vec![
+                    read("r1", format!("{}/a", self.base)),
+                    read("r2", format!("{}/b", self.base)),
+                ],
+                finish_reason: Some("tool_calls".into()),
+                ..Default::default()
+            })
+        }
+    }
+
+    fn prepared(name: &str, args: Value) -> PreparedCall {
+        PreparedCall {
+            call: ToolCall {
+                id: name.to_string(),
+                kind: "function".into(),
+                function: FunctionCall {
+                    name: name.into(),
+                    arguments: args.to_string(),
+                },
+            },
+            args,
+            problem: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_in_one_message_run_together_in_request_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(TwoFetches {
+            base: slow_page_server(Duration::from_millis(400)).await,
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let agent = Agent::with_backend(config, dir.path().to_path_buf(), tx, backend)
+            .await
+            .unwrap();
+        let started = Instant::now();
+        agent.send("read both").await.unwrap();
+        let elapsed = started.elapsed();
+        let mut finished = Vec::new();
+        let mut bodies = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let HarnessEvent::ToolResult {
+                id, content, ok, ..
+            } = event
+            {
+                finished.push(id);
+                assert!(ok);
+                bodies.push(content);
+            }
+        }
+        agent.shutdown().await;
+        assert_eq!(finished, vec!["r1", "r2"], "results keep request order");
+        assert!(bodies.iter().all(|body| body.contains("slow page")));
+        assert!(
+            elapsed < Duration::from_millis(700),
+            "two 400ms fetches took {elapsed:?}: they ran one after the other"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_batch_plan_serialises_anything_that_can_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = Agent::with_backend(
+            config,
+            dir.path().to_path_buf(),
+            tx,
+            Arc::new(TwoFetches {
+                base: "http://127.0.0.1:9".into(),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        )
+        .await
+        .unwrap();
+        let registry = agent.tools.read().unwrap().clone();
+        let calls = vec![
+            prepared("read", json!({ "path": "a.txt" })),
+            prepared("grep", json!({ "pattern": "x" })),
+            prepared("glob", json!({ "pattern": "**/*.rs" })),
+            prepared("patch", json!({ "files": [] })),
+            prepared("read", json!({ "path": "b.txt" })),
+            prepared("bash", json!({ "command": "true" })),
+            prepared("todo", json!({})),
+            prepared("no-such-tool", json!({})),
+            prepared("grep", json!({ "pattern": "y" })),
+        ];
+        assert_eq!(
+            registry.plan(&calls),
+            vec![
+                vec![0, 1, 2],
+                vec![3],
+                vec![4],
+                vec![5],
+                vec![6],
+                vec![7, 8]
+            ],
+            "reads share a group; each writer is a barrier"
+        );
+        // `lsp rename` previews, `lsp rename apply` writes.
+        let preview = vec![
+            prepared("lsp", json!({ "op": "diagnostics", "path": "a.rs" })),
+            prepared(
+                "lsp",
+                json!({ "op": "references", "path": "a.rs", "line": 3, "column": 5 }),
+            ),
+        ];
+        assert_eq!(registry.plan(&preview), vec![vec![0, 1]]);
+        let writing = vec![
+            prepared(
+                "lsp",
+                json!({ "op": "rename", "apply": true, "symbol": "b" }),
+            ),
+            prepared(
+                "lsp",
+                json!({ "op": "hover", "path": "a.rs", "line": 1, "column": 1 }),
+            ),
+            prepared("lsp", json!({ "op": "install", "server": "rust-analyzer" })),
+        ];
+        assert_eq!(registry.plan(&writing), vec![vec![0], vec![1], vec![2]]);
+        agent.shutdown().await;
     }
 }

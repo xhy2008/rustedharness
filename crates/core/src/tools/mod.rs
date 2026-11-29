@@ -159,7 +159,27 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Whether this call may run beside its neighbour in the same batch. Only
+    /// reads qualify: a tool that can change the workspace is a barrier, so
+    /// every call still observes the effect of every call before it. Args are
+    /// inspected because `lsp rename` previews but `lsp rename apply` writes.
+    fn concurrent(&self, _args: &Value) -> bool {
+        false
+    }
+
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput>;
+}
+
+/// One tool call from an assistant message, its arguments already decoded and
+/// classified, ready to run.
+pub struct PreparedCall {
+    pub call: crate::provider::ToolCall,
+    /// The object the tool will receive, or the raw arguments when they were
+    /// not an object at all (kept for the event stream).
+    pub args: Value,
+    /// Set when the arguments are unusable; the call is answered without
+    /// running anything.
+    pub problem: Option<String>,
 }
 
 #[derive(Clone)]
@@ -222,6 +242,78 @@ impl ToolRegistry {
                 parameters: t.schema(),
             })
             .collect()
+    }
+
+    /// Run a batch of calls from one assistant message.
+    ///
+    /// Consecutive calls that are safe to run beside each other share a
+    /// concurrent group; anything that can change the workspace runs alone and
+    /// splits the batch, so the batch's effects happen in the order the model
+    /// wrote them. The returned vector is aligned with `calls`; `None` means the
+    /// call was not started because the turn was cancelled.
+    pub async fn run_batch(
+        &self,
+        ctx: &ToolContext,
+        calls: &[PreparedCall],
+        token: &CancellationToken,
+    ) -> Vec<Option<ToolOutput>> {
+        let mut out: Vec<Option<ToolOutput>> = calls.iter().map(|_| None).collect();
+        for group in self.plan(calls) {
+            if token.is_cancelled() {
+                break;
+            }
+            let runs = group
+                .iter()
+                .map(|&index| self.run_prepared(ctx, &calls[index]));
+            for (&index, output) in group.iter().zip(futures_util::future::join_all(runs).await) {
+                out[index] = Some(output);
+            }
+        }
+        out
+    }
+
+    /// Which calls may run in the same group, in request order. A call that can
+    /// write is always alone, so it splits the batch: every call still sees the
+    /// effect of every call the model wrote before it.
+    pub fn plan(&self, calls: &[PreparedCall]) -> Vec<Vec<usize>> {
+        let mut plan = Vec::new();
+        let mut at = 0;
+        while at < calls.len() {
+            let mut group = vec![at];
+            if self.can_share(&calls[at]) {
+                while at + group.len() < calls.len() && self.can_share(&calls[at + group.len()]) {
+                    group.push(at + group.len());
+                }
+            }
+            at += group.len();
+            plan.push(group);
+        }
+        plan
+    }
+
+    /// Unusable arguments and unknown tools run in the cheap group: they only
+    /// produce an error and touch nothing.
+    fn can_share(&self, call: &PreparedCall) -> bool {
+        if call.problem.is_some() {
+            return true;
+        }
+        match self.get(&call.call.function.name) {
+            Some(tool) => tool.concurrent(&call.args),
+            None => true,
+        }
+    }
+
+    async fn run_prepared(&self, ctx: &ToolContext, call: &PreparedCall) -> ToolOutput {
+        if let Some(problem) = &call.problem {
+            return ToolOutput {
+                content: HarnessError::tool("E_INVALID_ARGUMENT", problem.clone()).to_model_json(),
+                is_error: true,
+                ..Default::default()
+            };
+        }
+        let call_ctx = ctx.for_call(&call.call.id, &call.call.function.name);
+        self.run(&call.call.function.name, &call_ctx, call.args.clone())
+            .await
     }
 
     pub async fn run(&self, name: &str, ctx: &ToolContext, args: Value) -> ToolOutput {

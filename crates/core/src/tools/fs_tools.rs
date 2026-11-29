@@ -48,6 +48,10 @@ impl Tool for ReadTool {
         schema_of::<ReadArgs>()
     }
 
+    fn concurrent(&self, _args: &Value) -> bool {
+        true
+    }
+
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: ReadArgs = parse_args(args)?;
         if args.path.starts_with("http://") || args.path.starts_with("https://") {

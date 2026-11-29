@@ -63,6 +63,10 @@ impl Tool for GrepTool {
         schema_of::<GrepArgs>()
     }
 
+    fn concurrent(&self, _args: &Value) -> bool {
+        true
+    }
+
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: GrepArgs = parse_args(args)?;
         if args.pattern.is_empty() {
@@ -348,6 +352,10 @@ impl Tool for GlobTool {
 
     fn schema(&self) -> Value {
         schema_of::<GlobArgs>()
+    }
+
+    fn concurrent(&self, _args: &Value) -> bool {
+        true
     }
 
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {

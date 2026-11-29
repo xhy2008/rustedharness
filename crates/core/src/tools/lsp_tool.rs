@@ -87,6 +87,18 @@ impl Tool for LspTool {
         true
     }
 
+    /// Queries read; `rename apply` writes, and `install`/`restart` change what
+    /// the whole workspace's server set looks like.
+    fn concurrent(&self, args: &Value) -> bool {
+        let Ok(args) = serde_json::from_value::<LspArgs>(args.clone()) else {
+            return false;
+        };
+        if args.op.is_maintenance() {
+            return false;
+        }
+        !(args.op == LspOp::Rename && args.apply.unwrap_or(false))
+    }
+
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: LspArgs = parse_args(args)?;
         if args.op.is_maintenance() {

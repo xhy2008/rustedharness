@@ -44,6 +44,10 @@ impl Tool for WebSearchTool {
         true
     }
 
+    fn concurrent(&self, _args: &Value) -> bool {
+        true
+    }
+
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: WebSearchArgs = parse_args(args)?;
         let query = args.query.trim();

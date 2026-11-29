@@ -1,5 +1,35 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：一条消息里的多个只读工具并发执行（2026-11-29）
+
+模型常在一轮里连发好几个 `read`/`grep`，以前是串行 `await`，一次 400 ms 的抓取两个就要
+800 ms。现在：
+
+1. `Tool::concurrent(&args)` 声明"能否和邻居一起跑"，默认 `false`。只有读操作说 yes：
+   `read`、`grep`、`glob`、`web_search`，以及 `lsp` 的只读 op（`rename` 带
+   `apply: true`、`install`、`restart` 说 no）。
+2. **写操作是屏障**：它自己一组，并把批次切开，所以 `[read a, patch a, read a]` 仍是三组，
+   后一个 read 一定看得到 patch 的结果。未知工具（MCP）和参数坏掉的调用归入并发组——它们
+   什么都不碰。
+3. `ToolRegistry::plan` 是纯函数（分组决策表），`run_batch` 按组顺序执行，组内用
+   `futures_util::future::join_all` 在本任务里 join（不 `spawn`，工具继续借 `&ToolContext`）。
+4. 结果仍按请求顺序发出（事件和转录都保持模型写的顺序）；`ToolCall` 事件改为整批先发，
+   卡片随批次一起出现。
+5. 取消改成在组之间检查；没跑到的调用发 `E_CANCELLED` 结果让卡片收尾，转录不动
+   （取消的回合不继续，和以前一致）。
+
+测试（`agent.rs`）：
+- `the_batch_plan_serialises_anything_that_can_write`：`[read, grep, glob, patch, read,
+  bash, todo, no-such-tool, grep]` → `[[0,1,2],[3],[4],[5],[6],[7,8]]`；
+  `lsp rename apply` 是屏障，`lsp diagnostics/references` 可并发。把 `can_share` 改成
+  `Some(_) => true` 就变红。
+- `reads_in_one_message_run_together_in_request_order`：进程内起一个每个连接延迟 400 ms
+  的静态页服务器，一条消息里两个 `read` 抓它，断言总耗时 < 700 ms 且结果顺序是
+  `r1, r2`。把 `can_share` 改成 `Some(_) => false` → 810 ms，红。
+
+验证：core 235（+2）、`tool-test.py` 112/112、`web-ui-test.py` 114/114、
+MiniCPM5-2B live 13/14（已知的 warn：删一段）。
+
 ## 已完成：第三轮瘦身 + `anyOf` 的 null 分支（2026-11-29）
 
 **8660 字符 / 2672 prompt token**（上一轮 9119 / 2782，pi 2194）。

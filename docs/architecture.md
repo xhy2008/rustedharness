@@ -67,6 +67,30 @@ snapshotted or cloned at await boundaries. Each tool call receives a
 `ToolContext` with the workspace resolver, config, provider, LSP hub, web
 client, code index, and process registry.
 
+### Tool batches
+
+One assistant message may carry several calls; they are one decision and the
+model usually writes them together (`read` two files, then `grep`). All of them
+are decoded and announced first (`ToolCall` events in request order, so a card
+appears as soon as the batch arrives), then `ToolRegistry::run_batch` runs them.
+
+`Tool::concurrent(&args)` answers whether a call may run beside its neighbour.
+Only reads say yes: `read`, `grep`, `glob`, `web_search`, and the read-only
+`lsp` ops (`rename` with `apply: true`, `install` and `restart` say no). Anything
+that can change the workspace says no — and is therefore a **barrier**: it runs
+alone and splits the batch, so `[read a, patch a, read a]` stays three groups and
+the second read still sees the patch. Unknown tools (MCP) and unusable arguments
+share freely; they touch nothing. Grouping is `ToolRegistry::plan`, a pure
+function, so the decision table is unit-tested without running anything.
+
+Within a group the futures are joined on this task (no `spawn`, so tools keep
+borrowing `&ToolContext`). Results are then emitted in request order, so the
+transcript and the event stream keep the model's order. Two 400 ms fetches in one
+message finish in ~400 ms; the test asserts it stays under 700 ms, and running
+them serially turns it red. Cancellation is checked between groups: calls that
+never started are reported as `E_CANCELLED` results so their cards resolve, and
+the transcript is left alone — a cancelled turn does not continue.
+
 ### Configuration
 
 `config.rs` merges `~/.rustedharness/config.json` (settings and model choice)
