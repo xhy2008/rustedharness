@@ -1735,7 +1735,7 @@ try {
     $('modelError').hidden = true;
     $('modelTitle').textContent = state.models.target === 'compact' ? '选择压缩模型' : '选择 Agent 模型';
     $('modelLead').textContent = state.models.target === 'compact'
-      ? 'None 让摘要请求复用主模型的完整前缀，从而命中 prompt 缓存。'
+      ? 'None 让摘要请求复用主模型的完整前缀，从而命中 prompt 缓存；网页读取的抽取也走这个模型。'
       // The agent model belongs to the session, as in the TUI: config.json keeps
       // the default for new sessions, this choice carries the current one.
       : '本次会话使用的模型；下一次请求生效，新会话仍用 config.json 里的默认值。';

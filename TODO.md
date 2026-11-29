@@ -1,5 +1,27 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：URL 读取的参数边界与"压缩模型也抓网页"（2026-11-29）
+
+1. **URL + 文件专用参数直接报错**：`read` 拿到 `http(s)` 路径时，如果同时给了
+   `offset`/`limit`/`raw`/`max_bytes`，返回 `E_INVALID_ARGUMENT`
+   （"offset, limit only apply to files; a URL returns the whole page as cached
+   markdown, or the compact model's answer when `prompt` is set"）。以前是提前 return、
+   静默忽略——模型会以为参数生效了。用例 `read · URL + 文件专用参数`，把判断改成
+   `if false && …` 后该用例变红（已还原）。
+2. **描述里写明参数适用范围**："offset/limit/raw/max_bytes apply to files only"，
+   并说明 URL 给 `prompt` 时由压缩模型作答。
+3. **"压缩模型也负责抓网页"写进了 UI 与文档**：`/settings` 的两处压缩模型说明
+   （Web 的 `models.rs` 与 `index.html` 的 lead 文案、TUI 的 model 选项 detail）都补上
+   了这句；`README` 的模型路由段落、`docs/architecture.md` 的 Web fetching 段落写清了
+   后果：抽取是独立的、非流式、temperature 0 的调用，**与主对话不共享 prefix，永远
+   命中不了缓存**，所以配独立小模型能让抓网页一起变便宜。
+
+顺带说明现状（不是 bug）：`compactModel` 留空时 `ctx.compact_model` 就是主模型
+（`agent.rs:157`），因此"用主模型压缩"= 网页抽取也用主模型，最多 60k 字符正文，一次
+全新计费的请求。
+
+验证：`tool-test.py` 112/112、`web-ui-test.py` 114/114、`cargo test --workspace` 全绿。
+
 ## 已完成：`read` 去掉两个死参数（2026-11-29）
 
 `read` 比 pi 的 `read` 多 5 个参数，逐个查下来 **2 个是死的**：

@@ -38,9 +38,9 @@ impl Tool for ReadTool {
     fn description(&self) -> String {
         "Read a file, list a directory, fetch a URL, or view an image. Files come back \
          as `line#anchor|content` windows; give `patch` only `line#anchor` (e.g. \
-         `12#AB`), never the whole line. raw=true returns literal text. URLs are fetched \
-         as cached markdown (untrusted). Images are attached, downscaled above \
-         `image.maxEdge`."
+         `12#AB`), never the whole line. offset/limit/raw/max_bytes apply to files only. \
+         A URL returns cached markdown, or the compact model's answer to `prompt` \
+         (untrusted either way). Images are attached, downscaled above `image.maxEdge`."
             .to_string()
     }
 
@@ -51,6 +51,31 @@ impl Tool for ReadTool {
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: ReadArgs = parse_args(args)?;
         if args.path.starts_with("http://") || args.path.starts_with("https://") {
+            // A URL is one fetched resource, not a window over a file. Silently
+            // ignoring a `limit` or `raw` here would tell the model its argument
+            // was honoured when it was not.
+            let mut file_only = Vec::new();
+            if args.offset.is_some() {
+                file_only.push("offset");
+            }
+            if args.limit.is_some() {
+                file_only.push("limit");
+            }
+            if args.raw.is_some() {
+                file_only.push("raw");
+            }
+            if args.max_bytes.is_some() {
+                file_only.push("max_bytes");
+            }
+            if !file_only.is_empty() {
+                return Err(HarnessError::tool(
+                    "E_INVALID_ARGUMENT",
+                    format!(
+                        "{} only apply to files; a URL returns the whole page as cached                          markdown, or the compact model's answer when `prompt` is set",
+                        file_only.join(", ")
+                    ),
+                ));
+            }
             let result = ctx
                 .web
                 .read_url(

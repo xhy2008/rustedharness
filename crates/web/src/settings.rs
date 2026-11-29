@@ -220,7 +220,7 @@ pub fn describe(config: &Config, live: &Live) -> Vec<Item> {
             } else {
                 "None（复用主模型）".to_string()
             },
-            "None 时摘要请求复用主模型的完整前缀，从而命中 prompt 缓存。",
+            "None 时摘要请求复用主模型的完整前缀，从而命中 prompt 缓存；网页读取（read 一个 URL 并给 prompt）的抽取也走这个模型。",
             "models_compact",
         ),
         Item::action(
@@ -291,7 +291,7 @@ pub fn describe(config: &Config, live: &Live) -> Vec<Item> {
             } else {
                 "None（复用主模型）".to_string()
             },
-            "独立模型从冷缓存开始；只有价格优势大于未命中缓存的输入成本时才划算。",
+            "独立模型从冷缓存开始；只有价格优势大于未命中缓存的输入成本时才划算。它同时负责网页读取的抽取，所以配小模型能让抓网页也变便宜。",
             "models_compact",
         ),
         Item::choice(

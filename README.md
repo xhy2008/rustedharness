@@ -298,8 +298,10 @@ Cancellation is cooperative. After edits, language-server diagnostics are
 appended to the tool result.
 
 - **Model routing**: `model` drives the loop; an optional `compactModel` is
-  used only for summaries. Each request is routed to the provider that owns its
-  model, so the two roles can live on different providers. When
+  used for summaries **and for reading web pages** (`read` a URL with a
+  `prompt` asks it to answer, in a separate cold-cache call). Each request is
+  routed to the provider that owns its model, so the two roles can live on
+  different providers. When
   `compactModel` is unset (the default), compaction uses the main model and
   sends the live system prompt, tool catalog and old messages unchanged, so
   the provider can serve the whole prefix from prompt cache. A separate model

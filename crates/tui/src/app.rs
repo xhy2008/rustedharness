@@ -2449,7 +2449,8 @@ impl App {
                             rustedharness_core::config::model_display(&self.compact_model)
                         )
                     } else {
-                        "None - reuse the main model's cached prompt".to_string()
+                        "None - reuse the main model's cached prompt and its web-page extraction"
+                            .to_string()
                     },
                     value: "model".to_string(),
                     disabled: false,

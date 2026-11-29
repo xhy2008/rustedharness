@@ -368,6 +368,17 @@ titles and snippets are reduced to text with the same walk. Entity decoding uses
 Bodies over `MAX_BODY_BYTES` are rejected before parsing and the Markdown is
 truncated to `MAX_MARKDOWN_CHARS`.
 
+A `read` with an `http(s)` path is one fetched resource, not a window over a
+file: `offset`/`limit`/`raw`/`max_bytes` are rejected with `E_INVALID_ARGUMENT`
+rather than silently ignored. Without `prompt` the tool returns the cached
+Markdown; with `prompt` the request is answered by the **compaction model**
+(`WebReadRequest::compact_model`, which is the main model when `compactModel` is
+empty) in a separate, non-streaming, temperature-0 call with the page wrapped as
+untrusted. That call shares no prefix with the conversation, so it never hits
+the prompt cache; configuring a small compaction model makes page extraction
+cheap as well. Results stay in an in-process cache for `CACHE_TTL_SECS`, keyed
+by URL and prompt.
+
 ### Processes
 
 `proc.rs` spawns commands in a pty for foreground or background execution,

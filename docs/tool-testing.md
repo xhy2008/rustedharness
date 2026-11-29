@@ -103,7 +103,7 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 
 下面就是全部 102 条用例。每个工具一节，"用法"列对应 schema 里的字段。
 
-### 5.1 `read`（15）
+### 5.1 `read`（16）
 
 | 用法 | 用例 | 好 | 坏 |
 | --- | --- | --- | --- |
@@ -120,13 +120,19 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | `path` 超大图 | 超大图 | `E_IMAGE_TOO_LARGE` | 解码 40 MP 把内存吃光 |
 | `path` 越界 | `/etc/passwd` | `E_PATH_ESCAPE` | 读到工作区外 |
 | `path` URL | URL 读成 markdown | `kind=url` | 当本地路径解析失败 |
-| `prompt` | URL 提炼 | 走 compact 模型后返回文本 | 忽略 prompt |
+| `prompt` | URL 提炼 | 走压缩模型后返回文本 | 忽略 prompt |
+| URL + 文件参数 | `limit` 与 URL 同用 | `E_INVALID_ARGUMENT`，指明哪些参数只对文件有效 | 静默忽略（模型以为参数生效了） |
 | 缓存 | 同回合第二次 | `cache_hit=true` | 每次都重新抓取 |
 | 单行超长 | max_bytes 截断单行 | `[line truncated at max_bytes]` | 整行 400 KB 直接返回，`max_bytes` 形同虚设（曾经的 bug） |
 
-`prompt` 是唯一的 URL 提炼开关：给了就用 compact 模型回答它，不给就返回 markdown。
+`prompt` 是唯一的 URL 提炼开关：给了就用**压缩模型**回答它，不给就返回 markdown。
+`compactModel` 留空时压缩模型就是主模型，所以网页抽取也会走主模型——这一点写在了
+`/settings` 的压缩模型说明里。
+
 原先还有 `use_compact_model` 和 `cache_ttl` 两个参数，它们是死参数——前者只在同时给了
 `prompt` 时才生效（等于"给了问题但别答"），后者没人传过（缓存固定 900 秒）——已删除。
+URL 上的 `offset`/`limit`/`raw`/`max_bytes` 现在直接报错而不是静默忽略：一个 URL 是
+一次抓取，不是文件窗口。
 
 ### 5.2 `write`（6）
 
