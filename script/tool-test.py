@@ -263,127 +263,125 @@ CASES = [
          code="E_TOOL_DENIED", config=str(SCRATCH / "deny.json"),
          missing=["denied.txt"]),
 
-    # ---- edit -------------------------------------------------------------
-    dict(area="edit", name="replace 单行",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace", "pos": 2, "lines": ["BETA"]}]}]},
+    # ---- patch ------------------------------------------------------------
+    dict(area="patch", name="单行替换",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "2",
+                                        "end": "2", "lines": ["BETA"]}]},
          has=["=== notes.txt ===", "BETA"],
          files={"notes.txt": "alpha line one\nBETA\ngamma line three\n"}),
-    dict(area="edit", name="replace 行范围",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace", "pos": 1, "end": 3, "lines": ["one", "two"]}]}]},
+    dict(area="patch", name="行范围替换",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "1",
+                                        "end": "3", "lines": ["one", "two"]}]},
          files={"notes.txt": "one\ntwo\n"}),
-    dict(area="edit", name="insert_before / insert_after",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "insert_before", "pos": 1, "lines": ["before"]},
-             {"op": "insert_after", "pos": 3, "lines": ["after"]}]}]},
-         files={"notes.txt": "before\nalpha line one\nbeta line two\n"
+    dict(area="patch", name="插入：把该行写回并在后面加一行",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "3",
+                                        "end": "3",
+                                        "lines": ["gamma line three", "after"]}]},
+         files={"notes.txt": "alpha line one\nbeta line two\n"
                              "gamma line three\nafter\n"}),
-    dict(area="edit", name="delete 行",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "delete", "pos": 2}]}]},
+    dict(area="patch", name="lines 为空数组即删除",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "2", "end": "2",
+                                        "lines": []}]},
          files={"notes.txt": "alpha line one\ngamma line three\n"}),
-    dict(area="edit", name="replace_text 唯一匹配",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "pos": 1, "oldText": "beta",
-              "newText": "BETA"}]}]},
-         files={"notes.txt": "alpha line one\nBETA line two\ngamma line three\n"}),
-    dict(area="edit", name="replace_text all=true 替换全部",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "pos": 1, "oldText": "line",
-              "newText": "row", "all": True}]}]},
-         files={"notes.txt": "alpha row one\nbeta row two\ngamma row three\n"}),
-    dict(area="edit", name="replace_text 不唯一且未加 all -> 报错",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "pos": 1, "oldText": "line",
-              "newText": "row"}]}]},
-         ok=False, code="E_INVALID_PATCH",
-         files={"notes.txt": "alpha line one\nbeta line two\ngamma line three\n"}),
-    dict(area="edit", name="replace_text 缺少 newText -> 报错且不删内容",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "oldText": "beta"}]}]},
-         ok=False, code="E_INVALID_PATCH", has=["requires newText"],
-         files={"notes.txt": "alpha line one\nbeta line two\ngamma line three\n"}),
-    dict(area="edit", name="replace_text 没有匹配 -> 报错",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "pos": 1, "oldText": "不存在",
-              "newText": "x"}]}]},
-         ok=False, code="E_INVALID_PATCH"),
-    dict(area="edit", name="replace_text 与其它编辑同批 -> 报错",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace_text", "pos": 1, "oldText": "alpha",
-              "newText": "ALPHA"},
-             {"op": "delete", "pos": 3}]}]},
-         ok=False, code="E_INVALID_PATCH", has=["must be the only edit"]),
-    dict(area="edit", name="读到的锚点可以直接用于编辑",
-         tool="edit", special="anchor_roundtrip"),
-    dict(area="edit", name="锚点验证 pos..end 整个范围",
-         special="anchor_end_range"),
-    dict(area="edit", name="end 锚点不对 -> E_STALE_ANCHOR",
-         special="anchor_end_stale"),
-    dict(area="edit", name="insert_before 用锚点",
-         special="anchor_insert"),
-    dict(area="edit", name="grep 的锚点能直接喂给 edit",
-         special="grep_anchor"),
-    dict(area="edit", name="编辑返回的锚点能继续用于下一次编辑",
-         special="anchor_chain"),
-    dict(area="edit", name="文件在读到编辑之间被改过 -> E_STALE_ANCHOR",
-         special="anchor_after_change"),
-    dict(area="edit", name="anchorWidth=3 时锚点仍是可用的",
-         special="anchor_width"),
-    dict(area="edit", name="过期锚点 -> E_STALE_ANCHOR",
-         tool="edit", args={"files": [{"path": "src/main.rs", "edits": [
-             {"op": "replace", "pos": "5#ZZ", "lines": ["// patched"]}]}]},
-         ok=False, code="E_STALE_ANCHOR"),
-    dict(area="edit", name="pos 不是数字也不是锚点 -> E_INVALID_PATCH",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace", "pos": "abc", "lines": ["x"]}]}]},
-         ok=False, code="E_INVALID_PATCH"),
-    dict(area="edit", name="行编辑缺 pos -> E_INVALID_PATCH",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "delete"}]}]},
-         ok=False, code="E_INVALID_PATCH", has=["requires pos"]),
-    dict(area="edit", name="行号越界 -> E_INVALID_PATCH",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace", "pos": 99, "lines": ["x"]}]}]},
-         ok=False, code="E_INVALID_PATCH"),
-    dict(area="edit", name="同一位置两次插入 -> E_OVERLAP",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "insert_after", "pos": 1, "lines": ["a"]},
-             {"op": "insert_before", "pos": 2, "lines": ["b"]}]}]},
-         ok=False, code="E_OVERLAP"),
-    dict(area="edit", name="files[] 为空 -> E_INVALID_PATCH",
-         tool="edit", args={"files": []}, ok=False, code="E_INVALID_PATCH"),
-    dict(area="edit", name="dry_run 不写盘",
-         tool="edit", args={"dry_run": True, "files": [{"path": "notes.txt",
-             "edits": [{"op": "replace", "pos": 1, "lines": ["nope"]}]}]},
-         has=["dry_run"], meta={"dry_run": True},
-         files={"notes.txt": "alpha line one\nbeta line two\ngamma line three\n"}),
-    dict(area="edit", name="多文件一次调用",
-         tool="edit", args={"files": [
-             {"path": "notes.txt", "edits": [
-                 {"op": "replace", "pos": 1, "lines": ["first"]}]},
-             {"path": "src/second.rs", "edits": [
-                 {"op": "replace", "pos": 1,
-                  "lines": ["fn renamed() -> u32 {"]}]},
-         ]},
+    dict(area="patch", name="同一文件两处改动（两条 entries）",
+         tool="patch", args={"files": [
+             {"path": "notes.txt", "pos": "1", "end": "1", "lines": ["FIRST"]},
+             {"path": "notes.txt", "pos": "3", "end": "3", "lines": []}]},
+         files={"notes.txt": "FIRST\nbeta line two\n"}),
+    dict(area="patch", name="多文件一次调用",
+         tool="patch", args={"files": [
+             {"path": "notes.txt", "pos": "1", "end": "1", "lines": ["first"]},
+             {"path": "src/second.rs", "pos": "1", "end": "1",
+              "lines": ["fn renamed() -> u32 {"]}]},
          has=["=== notes.txt ===", "=== src/second.rs ==="],
          files={"notes.txt": "first\nbeta line two\ngamma line three\n",
                 "src/second.rs": "fn renamed() -> u32 {\n    1\n}\n"}),
-    dict(area="edit", name="多文件里一个失败则全都不写",
-         tool="edit", args={"files": [
-             {"path": "notes.txt", "edits": [{"op": "delete", "pos": 1}]},
-             {"path": "src/second.rs", "edits": [{"op": "delete", "pos": 99}]}]},
+    dict(area="patch", name="多文件里一个越界则全都不写",
+         tool="patch", args={"files": [
+             {"path": "notes.txt", "pos": "1", "end": "1", "lines": []},
+             {"path": "src/second.rs", "pos": "99", "end": "99", "lines": []}]},
          ok=False, code="E_INVALID_PATCH",
+         files={"notes.txt": "alpha line one\nbeta line two\ngamma line three\n",
+                "src/second.rs": "fn duplicate() -> u32 {\n    1\n}\n"}),
+    dict(area="patch", name="无改动的补丁返回 no changes",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "1",
+                                        "end": "1",
+                                        "lines": ["alpha line one"]}]},
+         has=["no changes"], meta={"changed": False}),
+    dict(area="patch", name="dry_run 不写盘",
+         tool="patch", args={"dry_run": True, "files": [
+             {"path": "notes.txt", "pos": "1", "end": "1", "lines": ["nope"]}]},
+         has=["dry_run"], meta={"dry_run": True},
          files={"notes.txt": "alpha line one\nbeta line two\ngamma line three\n"}),
-    dict(area="edit", name="无改动的补丁返回 no changes",
-         tool="edit", args={"files": [{"path": "notes.txt", "edits": [
-             {"op": "replace", "pos": 1, "lines": ["alpha line one"]}]}]},
-         has=["no changes"]),
-    dict(area="edit", name="没有结尾换行的文件保持原样",
-         tool="edit", args={"files": [{"path": "no-newline.txt", "edits": [
-             {"op": "insert_after", "pos": 1, "lines": ["second"]}]}]},
+    dict(area="patch", name="files[] 为空 -> E_INVALID_PATCH",
+         tool="patch", args={"files": []}, ok=False, code="E_INVALID_PATCH",
+         has=["files[] is empty"]),
+    dict(area="patch", name="行号越界 -> E_INVALID_PATCH",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "99",
+                                        "end": "99", "lines": ["x"]}]},
+         ok=False, code="E_INVALID_PATCH", has=["1..=3"]),
+    dict(area="patch", name="end 在 pos 之前 -> E_INVALID_PATCH",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "3",
+                                        "end": "2", "lines": ["x"]}]},
+         ok=False, code="E_INVALID_PATCH", has=["ends before it starts"]),
+    dict(area="patch", name="pos 不是行号也不是锚点 -> E_INVALID_PATCH",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "abc",
+                                        "end": "1", "lines": ["x"]}]},
+         ok=False, code="E_INVALID_PATCH", has=["invalid line number"]),
+    dict(area="patch", name="命中同一行的两条改动 -> E_OVERLAP",
+         tool="patch", args={"files": [
+             {"path": "notes.txt", "pos": "2", "end": "2", "lines": ["a"]},
+             {"path": "notes.txt", "pos": "2", "end": "2", "lines": ["b"]}]},
+         ok=False, code="E_OVERLAP"),
+    dict(area="patch", name="重叠范围 -> E_OVERLAP",
+         tool="patch", args={"files": [
+             {"path": "notes.txt", "pos": "1", "end": "2", "lines": ["a"]},
+             {"path": "notes.txt", "pos": "2", "end": "3", "lines": ["b"]}]},
+         ok=False, code="E_OVERLAP"),
+    # `lines` is written byte for byte: the harness never repairs what the model
+    # sends, so a stray `#VB|` prefix shows up in the diff instead of silently
+    # disappearing.
+    dict(area="patch", name="lines 原样写入，不剥任何前缀",
+         tool="patch", args={"files": [{"path": "notes.txt", "pos": "2",
+                                        "end": "2", "lines": ["#VB|beta"]}]},
+         files={"notes.txt": "alpha line one\n#VB|beta\ngamma line three\n"}),
+    dict(area="patch", name="空文件没有行可寻址 -> 提示用 write",
+         tool="patch", args={"files": [{"path": "empty.txt", "pos": "1",
+                                        "end": "1", "lines": ["x"]}]},
+         ok=False, code="E_INVALID_PATCH", has=["Use `write`"]),
+    dict(area="patch", name="没有结尾换行的文件保持原样",
+         tool="patch", args={"files": [{"path": "no-newline.txt", "pos": "1",
+                                        "end": "1",
+                                        "lines": ["no trailing newline", "second"]}]},
          files={"no-newline.txt": "no trailing newline\nsecond"}),
+    dict(area="patch", name="二进制文件 -> E_BINARY",
+         tool="patch", args={"files": [{"path": "binary.bin", "pos": "1",
+                                        "end": "1", "lines": ["x"]}]},
+         ok=False, code="E_BINARY"),
+    dict(area="patch", name="目录 -> E_IS_DIR",
+         tool="patch", args={"files": [{"path": "src", "pos": "1", "end": "1",
+                                        "lines": ["x"]}]},
+         ok=False, code="E_IS_DIR"),
+    dict(area="patch", name="读到的锚点可以直接用来改",
+         tool="patch", special="anchor_roundtrip"),
+    dict(area="patch", name="锚点验证 pos..end 整个范围",
+         special="anchor_end_range"),
+    dict(area="patch", name="end 锚点不对 -> E_STALE_ANCHOR",
+         special="anchor_end_stale"),
+    dict(area="patch", name="插入时锚点依然有效",
+         special="anchor_insert"),
+    dict(area="patch", name="grep 的锚点能直接喂给 patch",
+         special="grep_anchor"),
+    dict(area="patch", name="补丁返回的锚点能继续用于下一次",
+         special="anchor_chain"),
+    dict(area="patch", name="文件在读到补丁之间被改过 -> E_STALE_ANCHOR",
+         special="anchor_after_change"),
+    dict(area="patch", name="anchorWidth=3 时锚点仍是可用的",
+         special="anchor_width"),
+    dict(area="patch", name="过期锚点 -> E_STALE_ANCHOR",
+         tool="patch", args={"files": [{"path": "src/main.rs", "pos": "5#ZZ",
+                                        "end": "5", "lines": ["// patched"]}]},
+         ok=False, code="E_STALE_ANCHOR", has=['"anchors"', "actual"]),
 
     # ---- grep -------------------------------------------------------------
     dict(area="grep", name="content 模式：file:line:text",
@@ -664,10 +662,9 @@ def check_case(case):
             check(group, name, False, "no 6#anchor in read output")
             return
         anchor = "6#" + match.group(1)
-        events, _stderr, _rc, _t = run_turn(tool_prompt("edit", {"files": [
-            {"path": "src/main.rs", "edits": [
-                {"op": "replace", "pos": anchor,
-                 "lines": ["fn main() { // patched by anchor"]}]}]}))
+        events, _stderr, _rc, _t = run_turn(tool_prompt("patch", {"files": [
+            {"path": "src/main.rs", "pos": anchor, "end": anchor,
+             "lines": ["fn main() { // patched by anchor"]}]}))
         results = tool_results(events)
         check(group, name,
               bool(results) and bool(results[-1].get("ok"))
@@ -681,9 +678,9 @@ def check_case(case):
         # Two adjacent lines, so a range replace is unambiguous.
         pos = f"12#{anchors[12]}"
         end = f"13#{anchors[13]}"
-        result = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": pos, "end": end,
-             "lines": ["fn helper() -> u64 { LIMIT as u64 }"]}]}]}) or {}
+        result = run_tool("patch", {"files": [{"path": "src/main.rs", "pos": pos,
+            "end": end,
+            "lines": ["fn helper() -> u64 { LIMIT as u64 }"]}]}) or {}
         after = (WS / "src/main.rs").read_text().splitlines()
         check(group, name,
               bool(result.get("ok"))
@@ -695,9 +692,9 @@ def check_case(case):
     if special == "anchor_end_stale":
         anchors, _ = read_anchors()
         before = (WS / "src/main.rs").read_text()
-        result = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"11#{anchors[11]}", "end": "12#ZZ",
-             "lines": ["x"]}]}]}) or {}
+        result = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"11#{anchors[11]}", "end": "12#ZZ",
+            "lines": ["x"]}]}) or {}
         check(group, name,
               not result.get("ok") and "E_STALE_ANCHOR" in (result.get("content") or "")
               and (WS / "src/main.rs").read_text() == before,
@@ -706,9 +703,10 @@ def check_case(case):
 
     if special == "anchor_insert":
         anchors, _ = read_anchors()
-        result = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "insert_after", "pos": f"4#{anchors[4]}",
-             "lines": ["// inserted after LIMIT"]}]}]}) or {}
+        line4 = (WS / "src/main.rs").read_text().splitlines()[3]
+        result = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"4#{anchors[4]}", "end": f"4#{anchors[4]}",
+            "lines": [line4, "// inserted after LIMIT"]}]}) or {}
         after = (WS / "src/main.rs").read_text().splitlines()
         check(group, name,
               bool(result.get("ok")) and after[3] == "const LIMIT: usize = 42;"
@@ -727,9 +725,9 @@ def check_case(case):
                   f"grep output had no line#anchor| row: {result.get('content', '')[:120]!r}")
             return
         line = sorted(anchors)[0]
-        edited = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"{line}#{anchors[line]}",
-             "lines": ["const LIMIT: usize = 7;"]}]}]}) or {}
+        edited = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"{line}#{anchors[line]}", "end": f"{line}#{anchors[line]}",
+            "lines": ["const LIMIT: usize = 7;"]}]}) or {}
         check(group, name,
               bool(edited.get("ok"))
               and "const LIMIT: usize = 7;" in (WS / "src/main.rs").read_text(),
@@ -738,18 +736,18 @@ def check_case(case):
 
     if special == "anchor_chain":
         anchors, _ = read_anchors()
-        first = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"4#{anchors[4]}",
-             "lines": ["const LIMIT: usize = 100;"]}]}]}) or {}
+        first = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"4#{anchors[4]}", "end": f"4#{anchors[4]}",
+            "lines": ["const LIMIT: usize = 100;"]}]}) or {}
         # The anchors printed in the result must address the lines just written.
         returned = anchors_in(first.get("content") or "")
         if 4 not in returned or returned[4] == anchors[4]:
             check(group, name, False,
                   f"no fresh anchor for line 4 in {first.get('content', '')[:200]!r}")
             return
-        second = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"4#{returned[4]}",
-             "lines": ["const LIMIT: usize = 1000;"]}]}]}) or {}
+        second = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"4#{returned[4]}", "end": f"4#{returned[4]}",
+            "lines": ["const LIMIT: usize = 1000;"]}]}) or {}
         check(group, name,
               bool(first.get("ok")) and bool(second.get("ok"))
               and "const LIMIT: usize = 1000;" in (WS / "src/main.rs").read_text(),
@@ -759,8 +757,9 @@ def check_case(case):
     if special == "anchor_after_change":
         anchors, _ = read_anchors()
         run_tool("bash", {"command": "sed -i '1i extra line' src/main.rs"})
-        result = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"6#{anchors[6]}", "lines": ["// nope"]}]}]}) or {}
+        result = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"6#{anchors[6]}", "end": f"6#{anchors[6]}",
+            "lines": ["// nope"]}]}) or {}
         check(group, name,
               not result.get("ok") and "E_STALE_ANCHOR" in (result.get("content") or ""),
               describe([result]))
@@ -775,9 +774,9 @@ def check_case(case):
         if len(anchors[6]) != 3:
             check(group, name, False, f"anchor is {len(anchors[6])} chars, wanted 3")
             return
-        edited = run_tool("edit", {"files": [{"path": "src/main.rs", "edits": [
-            {"op": "replace", "pos": f"6#{anchors[6]}",
-             "lines": ["    // widened anchor"]}]}]}, config) or {}
+        edited = run_tool("patch", {"files": [{"path": "src/main.rs",
+            "pos": f"6#{anchors[6]}", "end": f"6#{anchors[6]}",
+            "lines": ["    // widened anchor"]}]}, config) or {}
         check(group, name,
               bool(edited.get("ok"))
               and "// widened anchor" in (WS / "src/main.rs").read_text(),

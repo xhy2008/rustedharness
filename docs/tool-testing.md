@@ -6,7 +6,7 @@
 
 ```
 script/tool-test.py       # 111 条用例，约 140 秒，失败退出码 1
-script/live-tool-test.py  # 12 条用例，真模型（见第 11 节）
+script/live-tool-test.py  # 14 条用例，真模型（见第 11 节）
 script/fake-openai.py     # 既能当模型，也能当 SearXNG（--searxng-port）
 ```
 
@@ -20,7 +20,7 @@ cargo build -p rustedharness-cli && python3 script/tool-test.py
 
 ```bash
 python3 script/tool-test.py --list            # 列出全部用例
-python3 script/tool-test.py --area edit       # 只跑一个工具
+python3 script/tool-test.py --area patch      # 只跑一个工具
 python3 script/tool-test.py --keep            # 保留桩与工作区，手工复查
 ```
 
@@ -65,8 +65,8 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | --- | --- |
 | `ws/src/main.rs` | 多行 Rust 文件：锚点、行号、`lsp` 名字索引、`grep`/`glob` |
 | `ws/src/second.rs` | 多文件编辑的第二个文件 |
-| `ws/notes.txt` | 三行文本：replace/insert/delete/replace_text |
-| `ws/no-newline.txt` | 没有结尾换行：append 补换行、edit 保持原样 |
+| `ws/notes.txt` | 三行文本：单行替换、范围替换、插入、删除 |
+| `ws/no-newline.txt` | 没有结尾换行：append 补换行、patch 保持原样 |
 | `ws/empty.txt` | 0 行文件 |
 | `ws/big.txt` | 40 万字节单行：`max_bytes` 截断 |
 | `ws/binary.bin` | NUL 字节：`E_BINARY` |
@@ -108,7 +108,7 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | 用法 | 用例 | 好 | 坏 |
 | --- | --- | --- | --- |
 | `path` 文件 | 窗口：offset/limit | 只含 `2#`~`3#`，`4#` 不出现 | 返回整份文件 |
-| `raw=true` | raw | 无 `line#anchor\|` 前缀 | 仍带前缀（复制到 edit 会坏） |
+| `raw=true` | raw | 无 `line#anchor\|` 前缀 | 仍带前缀（复制到 patch 会坏） |
 | `path` 目录 | 目录 | `entries`、目录带 `/` | 当文件读，报 E_IO |
 | 空文件 | 空文件 | `0 lines`，ok | E_OUT_OF_RANGE |
 | — | 不存在 | `E_NOT_FOUND` | 返回空内容当成功 |
@@ -138,40 +138,46 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | `path` 是目录 | 目录 | `E_IS_DIR` | 在目录里建文件失败得含糊 |
 | `denyTools` | 被拒绝 | `E_TOOL_DENIED`，磁盘无文件 | 仍然写盘 |
 
-### 5.3 `edit`（29）
+### 5.3 `patch`（29）
+
+一个形状：`{path, pos, end, lines}`，四个字段全部必填。`lines: []` 就是删除，
+所以没有 `op`、没有 `remove`、也没有单独的 `replace` 工具。
 
 | 用法 | 用例 | 好 | 坏 |
 | --- | --- | --- | --- |
-| `op=replace` 单行 | replace 单行 | 返回 diff，文件变 | 行号错位 |
-| `pos..end` 范围 | replace 行范围 | 3 行变 2 行 | 只改第一行 |
-| `insert_before` / `insert_after` | 插入 | 上下各一行，原有行不动 | 插反 |
-| `op=delete` | delete | 该行消失 | 留下空行 |
-| `replace_text` 唯一 | 唯一匹配 | 只改那一处 | 误改多处 |
-| `replace_text all=true` | 全部 | 三处全改 | 仍要求唯一 |
-| 不唯一且无 all | 报错 | `E_INVALID_PATCH`，文件不变 | 随便挑一处改 |
-| 零匹配 | 报错 | `E_INVALID_PATCH` | 静默成功 |
-| replace_text + 其它编辑 | 同批 | `E_INVALID_PATCH` | 部分生效 |
-| 锚点 `"12#AB"` | 读到的锚点可直接编辑 | 断言通过、文件变 | 锚点被当成行号 |
-| `pos: "2#TK\|beta line two"` | （真模型会这样粘贴） | 截断到 `2#TK` 后成功 | 报"invalid anchor"（曾经） |
-| 锚点同时给 `pos` 和 `end` | 锚点验证 pos..end 整个范围 | 两行合成一行，长度 -1 | 只校验 `pos`，`end` 随便写 |
+| 单行 | 单行替换 | 返回 diff，文件变 | 行号错位 |
+| `pos..end` | 行范围替换 | 3 行变 2 行 | 只改第一行 |
+| 插入 = 把该行写回再加一行 | 插入 | 新行在原行之后，原行不动 | 插反 / 覆盖原行 |
+| `lines: []` | 删除 | 该行消失 | 留下空行 / 报错 |
+| 同一 path 两条 | 同文件两处改动 | 两条都生效，自下而上 | 第二条覆盖第一条 |
+| 多文件 | 一次调用 | 两个 diff，两个文件都变 | 只改第一个 |
+| 多文件有失败 | 全或无 | 整批拒绝，第一个文件也没变 | 半改（最危险） |
+| 锚点 `"12#AB"` | 读到的锚点可直接用 | 断言通过、文件变 | 锚点被当成行号 |
+| `pos` 与 `end` 都带锚点 | 锚点验证 pos..end | 两行合成一行，长度 -1 | 只校验 `pos`，`end` 随便写 |
 | `end` 锚点写错 | end 锚点不对 | `E_STALE_ANCHOR`，文件不变 | 范围照改 |
-| `insert_after` 带锚点 | insert_before 用锚点 | 新行插在第 4 行之后 | 插错位置 |
-| `grep --anchors=true` 的 `path:N#AB\|` | grep 的锚点能直接喂给 edit | 直接改中那一行 | 两个工具算出不同锚点 |
-| 编辑返回的 `--- Anchors a-b ---` | 编辑返回的锚点能继续用 | 第二次编辑用新锚点成功 | 表里是编辑前的内容（见 §10） |
-| 读到编辑之间文件被改 | 文件被改过 | `E_STALE_ANCHOR` | 按内容漂移改错行 |
+| 插入时带锚点 | 插入时锚点依然有效 | 新行插在第 4 行之后 | 插错位置 |
+| `grep --anchors=true` 的 `path:N#AB\|` | grep 的锚点能直接喂给 patch | 直接改中那一行 | 两个工具算出不同锚点 |
+| 返回的 `--- Anchors a-b ---` | 返回的锚点能继续用 | 第二次用新锚点成功 | 表里是补丁前的内容（见 §10） |
+| 读到补丁之间文件被改 | 文件被改过 | `E_STALE_ANCHOR` | 按内容漂移改错行 |
 | `edit.anchorWidth=3` | anchorWidth=3 | 3 字符锚点可解析、可校验 | 写死 2 字符 |
 | 过期锚点 | `E_STALE_ANCHOR` | 整批拒绝，文件不变 | 按行号硬改 |
 | `pos` 非法 | `pos: "abc"` | `E_INVALID_PATCH` | panic / 改到第 1 行 |
-| 行号越界 | `E_INVALID_PATCH` | 拒绝 | 越界写 |
-| 同位置两次插入 | `E_OVERLAP` | 拒绝并说明拆开 | 顺序随机 |
+| 行号越界 | `E_INVALID_PATCH` | 拒绝，报出 `1..=3` | 越界写 |
+| `end < pos` | 反向范围 | `E_INVALID_PATCH` "ends before it starts" | 静默删掉一段 |
+| 同一行两条 | `E_OVERLAP` | 拒绝 | 后一条覆盖前一条 |
+| 范围重叠 | `E_OVERLAP` | 拒绝并说明合并 | 部分生效 |
 | `files: []` | 空批 | `E_INVALID_PATCH` | 报成功 |
-| `replace_text` 缺 `newText` | — | `E_INVALID_PATCH`，文件不变 | 静默删掉匹配内容并报成功（曾经的 bug） |
-| 行编辑缺 `pos` | — | `E_INVALID_PATCH` "requires pos" | panic 或默认第 1 行 |
+| 空文件 | 无行可寻址 | `E_INVALID_PATCH`，提示改用 `write` | panic / 建出第 1 行 |
+| `lines` 带 `#VB\|` | 原样写入 | 文件里**真的**出现 `#VB\|beta` | 偷偷剥掉（掩盖模型错误） |
+| 没有结尾换行的文件 | 保持 | 仍无结尾换行 | 补上换行（无意义 diff） |
+| 二进制文件 | `E_BINARY` | 拒绝 | 把乱码当文本改 |
+| `path` 是目录 | `E_IS_DIR` | 拒绝 | 建文件失败得含糊 |
 | `dry_run=true` | 干跑 | `dry_run`、文件不变、`changed` 元数据 | 仍然写盘 |
-| 多文件 | 一次调用 | 两个 diff，两个文件都变 | 只改第一个 |
-| 多文件有失败 | 全或无 | 整批拒绝，**第一个文件也没变** | 半改（最危险） |
-| 内容相同 | 无改动 | `no changes` | 报告改了 |
-| 无结尾换行文件 | 保持 | 仍无结尾换行 | 补上换行（无意义 diff） |
+| 内容相同 | 无改动 | `no changes`，`changed=false` | 报告改了 |
+
+注意倒数第五行：**`lines` 逐字节写入，不剥 `12#AB|` 前缀**。2B 模型经常把 `read`
+的前缀抄进 `lines`，我们不去"修"它——剥掉等于把模型的错误藏起来，而工具是它自己把
+拿到的字节写进文件。这条用例锁住的就是"不增加容错"的决定。
 
 ### 5.4 `grep`（14）
 
@@ -286,7 +292,7 @@ python3 script/tool-test.py --keep            # 保留桩与工作区，手工�
 | `E_IMAGE_TOO_LARGE` | 超过 40 MP | 是 |
 | `E_OUT_OF_RANGE` | read 的 offset 超出末尾 | 是 |
 | `E_INVALID_PATTERN` / `E_INVALID_GLOB` | 正则 / glob 编译失败 | 是 |
-| `E_INVALID_PATCH` | 行号越界、锚点格式错、replace_text 问题 | 是 |
+| `E_INVALID_PATCH` | 行号越界、`end` 在 `pos` 前、锚点格式错、空文件 | 是 |
 | `E_STALE_ANCHOR` | 锚点与磁盘不符 | 是 |
 | `E_OVERLAP` | 两个编辑覆盖同一范围 | 是 |
 | `E_NOOP_LOOP` | 连续三次相同补丁 | 否（需要三段对话） |
@@ -349,23 +355,39 @@ python3 script/live-tool-test.py --base-url http://127.0.0.1:8080/v1 --model min
 - **必须**：用例关心的那个工具被调用了，且它的调用成功；
 - **允许**：模型额外读一次文件确认自己的修改（`write` 后 `read` 是正常行为）；
 - **只看自己的工具**：模型跑偏后去 `bash` 里乱试而失败，不算这个工具的错；
-- `soft=True` 的用例失败只打 `warn`，不影响退出码——`edit` 就是这种：让 2B 模型自己
-  从文件里抄 `oldText` 并造 `newText`，它做不到，但工具本身由 `tool-test.py` 覆盖。
+- `soft=True` 的用例失败只打 `warn`，不影响退出码——`patch` 的三条就是这种：让 2B
+  模型自己读锚点、填 `pos`/`end`/`lines`，它经常填不全，但工具本身由 `tool-test.py`
+  的 29 条覆盖。
 
-MiniCPM5-2B（Q8_0，P104）实测：**11/13 通过，约 100 秒**，`glob` / `read` / `grep` /
-`write` / `bash` / `todo` / `lsp` 全部一次成功，`edit` 的两条（普通编辑、锚点编辑）是
-`warn`。每次请求约 4k token
-（系统提示 + 工具 schema），llama.cpp 的前缀缓存让后续请求命中 98–99%。
+### 9.1 当前结果（14 条用例）
 
-这套测试抓到的问题（都已修）：
+MiniCPM5-2B（Q8_0，P104）：**12/14 通过，约 86 秒**，两条 `patch` 是 `warn`：
 
-1. **`edit` 缺少 `newText` 会静默删除内容**。模型只写了 `{"op":"replace_text",
-   "oldText":"beta line two"}`（键名写错或干脆没写），`new_text` 是 `Option`，`unwrap_or("")`
-   把匹配到的文本换成了空串，还返回 `ok: true`。现在缺 `newText` 报 `E_INVALID_PATCH`，
-   并明确提示"要删除就传空串"。
-2. **`pos` 对所有 op 都是必填**。`replace_text` 是文本替换，根本不需要行号，但 schema
-   把它标成 required，模型只能瞎填一个数字。现在 `pos` 可选，行编辑缺它时报
-   `op=… requires pos`。
+| 用例 | 结果 |
+| --- | --- |
+| 锚点改一行 | warn：它把 `pos`/`end` 都填成 `4#VB`，却把"插入"的写法套在"改成"上，第 4 行后面多出一行（真引擎里换一条 prompt 也能给出正确的单行替换，但 `lines` 里会带上 `#VB\|` 前缀） |
+| 锚点改一段 | warn：9-10 行确实合并成一行 `}`，但顺手多删了一行（`end` 填成了 11） |
+| 锚点删一段 | ok：`lines: []` 一次成功 |
+
+也就是说：**删除会了，范围合并勉强，最基础的"改一行"仍不稳**。`glob` / `read` /
+`grep` / `write` / `bash` / `todo` / `lsp` 全部一次成功。
+
+这一节的数字随模型和描述变化，改 schema 或描述后必须重跑。
+
+每次请求约 4k token（系统提示 + 工具 schema），llama.cpp 的前缀缓存让后续请求命中
+96–99%。
+
+### 9.2 旧 `edit` 形状下抓到的问题（已随形状一起消失）
+
+这一节保留的是**历史**：下面前两条针对的 `EditOpArgs` 已经不存在了，但结论仍然成立—
+—它们是 `patch` 只留一种形状的理由。
+
+1. **可选的内容字段 + `Option` + `unwrap_or("")` = 静默删除**。模型只写了
+   `{"op":"replace_text","oldText":"beta line two"}`（键名写错或没写），`new_text` 是
+   `Option`，`unwrap_or("")` 把匹配到的文本换成空串，还返回 `ok: true`。
+2. **`pos` 对所有 op 都标成必填**。`replace_text` 不需要行号，模型只能瞎填一个数字；
+   改成可选之后，行编辑反而漏掉 `pos`。同一份 schema 里两种不兼容的必填集合，怎么排
+   都是错的——这也是现在"一个形状、四个字段全必填"的由来。
 3. **`pos` 里粘贴整行 `read` 输出**。`read` 打印 `2#TK|beta line two`，模型把整段塞进
    `pos`，锚点解析直接报错。现在 `PosSpec::parse` 在 `\|` 处截断，只取锚点前缀。
 4. **上下文超限的报错不可读**。llama.cpp 返回 `{"error":{"code":400,"message":…}}`，
@@ -420,9 +442,9 @@ MiniCPM5-2B（Q8_0，P104）实测：**11/13 通过，约 100 秒**，`glob` / `
 | `grep` 用回 `build_literals` | grep · literal |
 | `read` 去掉单行截断分支 | read · 单行超长 |
 | `body_with` 不写 content parts | read · 图片（`log` 断言） |
-| 关掉锚点校验（`if false && actual != expected`） | edit · end 锚点不对 + 过期锚点 + 文件被改过（三条同时红） |
-| 返回的锚点表用编辑前的内容算 | edit · 编辑返回的锚点能继续用 |
-| `edit` 先写盘再校验 | edit · 多文件里一个失败 |
+| 关掉锚点校验（`if false && actual != expected`） | patch · end 锚点不对 + 过期锚点 + 文件被改过（三条同时红） |
+| 返回的锚点表用编辑前的内容算 | patch · 补丁返回的锚点能继续用于下一次 |
+| `patch` 先写盘再校验 | patch · 多文件里一个越界则全都不写 |
 | `write` 默认覆盖 | write · 已存在时追加 |
 | `bash` 不净化 ANSI | bash · ANSI 颜色 |
 | `todo` 忽略 `merge` | todo · merge 按 id 更新 |
@@ -443,3 +465,48 @@ MiniCPM5-2B（Q8_0，P104）实测：**11/13 通过，约 100 秒**，`glob` / `
 - **shell 输出是屏幕文本**：`yes | head -c 300000` 只有屏幕上留下的 ~20 KB，想测溢写得
   输出一行超长文本（见用例）。
 - **测试配置会写进 `cfg/config.json`**，需要特殊配置的用例用 `config=` 指到另一份文件。
+
+## 12. 为什么 schema 长这样（实测记录）
+
+`patch` 的形状不是想出来的，是量出来的。方法：拿 harness **真实的系统提示 + 真实的
+`read` 输出**（`src/main.rs: 14 lines` 那张锚点表），只替换工具定义，对同一个模型重复
+采样，看它到底发出什么参数。
+
+### 12.1 描述的最小充分集合（MiniCPM5-2B，每格 4 次）
+
+| 描述版本 | 改一行 | 改 7-8 行 | 插入 | 删 2-4 行 |
+| --- | --- | --- | --- | --- |
+| 一句话（"replace lines pos..end with lines"） | 4/4 | 0/4 | 3/4 | 0/4 |
+| 写清 pos/lines/`[]`/files | 4/4 | 0/4 | 3/4 | 0/4 |
+| 上面 + 两个 JSON 示例 | 4/4 | 0/4 | 4/4 | 0/4 |
+| 上面 + **`end` 必填**（单行就重复同一行） | **4/4** | **4/4** | **4/4** | **4/4** |
+
+`end` 从可选改成必填，是唯一一次"一行 schema 改动同时救活范围编辑和删除"。
+可选的 `end` 模型永远不写，于是它只会改一行。
+
+### 12.2 大模型不会贴 `#VB|` 前缀，但会乱填 `end`
+
+同一张真实锚点表，5 个用例 × 3 次采样：
+
+| 模型 | `lines` 带 `N#AB\|` 前缀 | 5 个用例（改一行/复述/插入/改多行/删除） |
+| --- | --- | --- |
+| MiniCPM5-2B（本地） | **3/3**（凡是从 read 抄来的行必贴） | 改一行、改多行、删除结构正确（改一行的内容带 `#VB\|`）；**插入 3/3 写错**：`end` 对了，但 `lines` 只放新行，等于把原行覆盖掉 |
+| DeepSeek-V4.1-Flash | 0/15 | 15/15（描述里加插入示例之前：插入 3/3 把 `end` 写成 `"ilyn"`、`" legend"`、`" Terraria"`，早前还有一次写成中文 `"后者"`） |
+| Qwen3.8-27B | 0/15 | 15/15 |
+| MiMo-V2.6-Flash | 0/15 | 15/15 |
+| Hy4-flash | 0/15 | 15/15（有一轮被 429 限流，数据不完整，未计入） |
+
+两条结论：
+
+1. **贴前缀是小模型对"行长什么样"的模仿**，不是 schema 的问题：给它一张没有锚点列的
+   `read` 表（`3: text`），2B 会自己写出 `["3#OTHER"]`——数字来自 read，`#` 来自描述。
+   换分隔符（空格、制表符、方括号）只是把失败换个样子，所以**不剥、不修**，原样写入。
+2. **`end` 乱写是"这个位置没有可抄的锚点"**。DeepSeek 在"插入"上编出 `"ilyn"`，
+   而"插入"在当时是个例子里没写过的用法。加一条插入示例（重复该行 + 新行）后，
+   DeepSeek 和 Qwen 都是 **15/15**。所以修法是补描述，不是加容错。
+
+### 12.3 怎么复现
+
+临时脚本（不在仓库里，够用一次）：拿 `/tmp/llama-req-060.json` 里抓到的真实请求当
+模板，替换 `tools`，对 `POST /v1/chat/completions` 采样，逐条打印 `pos`/`end`/`lines`。
+改任何工具的描述或 schema 之前先跑一遍，比改完再看结果便宜。

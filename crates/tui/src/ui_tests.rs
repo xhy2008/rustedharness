@@ -144,7 +144,7 @@ pub(crate) fn demo_app_in(scratch: &std::path::Path) -> App {
     app.entries.push(tool);
 
     let tool =
-        Entry::new(EntryKind::Tool, "edit", "").with_arg("crates/tui/src/theme.rs  (2 edits)");
+        Entry::new(EntryKind::Tool, "patch", "").with_arg("crates/tui/src/theme.rs  (2 changes)");
     app.entries.push(tool);
 
     let folded = Entry::new(

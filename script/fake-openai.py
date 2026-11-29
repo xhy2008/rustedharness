@@ -8,7 +8,7 @@ drive any path by typing it into the composer:
     reason  -> reasoning_content chunks, then content
     tool    -> a bash tool call, then an answer once the tool result is back
     todo    -> a todo tool call, then an answer
-    edit    -> an edit tool call (multi-file shape), then an answer
+    patch   -> a write tool call, then an answer
     slow    -> one chunk every 400 ms, for the stop button and streaming UI
     long    -> ~40 KB of text in 200 chunks, for the virtualized feed
     usage   -> a final chunk carrying token usage
@@ -138,7 +138,7 @@ def scenarios(word, messages):
             yield 0.02, {"content": piece}, None, None
         yield 0, {}, "stop", None
         return
-    if word == "tool" or word == "todo" or word == "edit":
+    if word == "tool" or word == "todo" or word == "patch":
         if not has_tool_result:
             if word == "tool":
                 name, args = "bash", {"command": "printf 'tool says hi\\n'"}
@@ -147,8 +147,8 @@ def scenarios(word, messages):
                                                 {"content": "第二步", "status": "in_progress"},
                                                 {"content": "第三步", "status": "pending"}]}
             else:
-                name, args = "edit", {"files": [{"path": "made-by-tool.txt",
-                                                 "anchor": "", "text": "written by the stub\n"}]}
+                name, args = "write", {"path": "made-by-tool.txt",
+                                       "content": "written by the stub\n"}
             call = {"index": 0, "id": "call_stub_1",
                     "function": {"name": name, "arguments": json.dumps(args)}}
             yield 0.02, {"tool_calls": [call]}, "tool_calls", None

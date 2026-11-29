@@ -237,7 +237,7 @@ and model selection loads unchanged.
   },
   "edit": {
     "anchorWidth": 2,
-    "enableReplaceText": true,
+    "maxOpsPerCall": null,
     "diagnosticsTimeoutMs": 2000
   },
   "image": {
@@ -390,7 +390,7 @@ appended to the tool result.
 | --- | --- |
 | `read` | Read text ranges from files, list a directory, attach an image, or fetch an `http(s)` URL as markdown. |
 | `write` | Create/overwrite a file, or append when it already exists. |
-| `edit` | Hashline anchored edits: one call patches one or more files. |
+| `patch` | Hashline anchored edits: `{path, pos, end, lines}` per change, many per call, `[]` deletes. |
 | `glob` | Workspace file discovery (respects `.gitignore`). |
 | `grep` | Regex content search with glob filters, backed by `grep-searcher`. |
 | `bash` / `powershell` | Run commands in a pty; background mode returns a pid. Which one is chosen in `/settings` → **terminal** (Windows only). |
@@ -435,43 +435,38 @@ on PATH, so a WSL install cannot be mistaken for Git Bash.
 `read` returns lines tagged as `line#anchor|content`. Line numbers choose the
 position; the anchor is an xxHash32 of that line's normalized content, rendered
 in the alphabet `ZPMQVRWSNKTXJBYH`, and only confirms the line is still the one
-the model saw. `edit` takes a list of files, each with its own batch:
+the model saw. `patch` takes a list of changes, each one range of one file:
 
 ```json
 {
   "files": [
-    {
-      "path": "src/lib.rs",
-      "edits": [
-        { "op": "replace", "pos": "12#VQ", "lines": ["fn main() {}"] },
-        { "op": "insert_after", "pos": "18#KZ", "lines": ["// new"] }
-      ]
-    },
-    {
-      "path": "src/lib_test.rs",
-      "edits": [{ "op": "replace_text", "oldText": "old_name", "newText": "new_name", "all": true }]
-    }
+    { "path": "src/lib.rs", "pos": "12#VQ", "end": "14#SY", "lines": ["fn main() {}", "}"] },
+    { "path": "src/lib.rs", "pos": "18#KZ", "end": "18#KZ", "lines": ["// new"] },
+    { "path": "src/lib_test.rs", "pos": "3#MN", "end": "3#MN", "lines": [] }
   ],
   "dry_run": false
 }
 ```
 
-Anchor width defaults to 2 characters and can be raised to 4 with
-`edit.anchorWidth`. The ops are `replace`, `insert_before`, `insert_after` and
-`delete`, all addressed by line number; `replace_text` is for text that has no
-line address yet, requiring a unique `oldText` unless `all` is set.
+`pos` and `end` are the first and last line of the range, inclusive - they have
+the same value for a one-line change. `lines` is the new content, one entry per
+line; `[]` deletes the range. There is deliberately no `op`: one shape for every
+change means a model cannot leave a field out and still be "complete".
 
-A multi-file call is one decision: every file is read and validated first, so a
-stale anchor anywhere rejects the call with `E_STALE_ANCHOR` and nothing is
-written - the workspace is never left half-patched. Positions are all relative
-to the file as it was on disk when the call started, which is what lets the ops
-be applied bottom-up without renumbering. If a file changed on disk after it was
-read, the call aborts with `E_STALE_SNAPSHOT` rather than clobbering it. Editing
-a line changes only that line's anchor; inserts and deletes shift later line
-numbers, so the result returns fresh anchors for the touched range, plus a
-unified diff and language-server diagnostics per file. `write` into an existing
-file appends without destroying content. The append result message is exactly
-`文件已存在，内容已追加`.
+The same path may appear more than once, so a rename across several places (or
+several files) is one call. That call is one decision: every change is validated
+against the file as it is on disk now, before anything is written, so a stale
+anchor anywhere rejects the whole call with `E_STALE_ANCHOR` and returns the
+current anchor table - the workspace is never left half-patched. Changes are
+applied bottom-up, so their line numbers refer to the same snapshot and never
+need adjusting. If a file changed on disk after it was read, the call aborts with
+`E_STALE_SNAPSHOT` rather than clobbering it. The result returns fresh anchors
+for the touched range, a unified diff and language-server diagnostics per file.
+`write` into an existing file appends without destroying content; the append
+result message is exactly `文件已存在，内容已追加`.
+
+Anchor width defaults to 2 characters and can be raised to 4 with
+`edit.anchorWidth`.
 
 ## Language servers
 

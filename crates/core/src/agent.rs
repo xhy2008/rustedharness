@@ -1299,15 +1299,18 @@ pub fn system_prompt(model: &str, instructions: Option<(&str, &str)>) -> String 
          outside the workspace root.\n\
          2. Reading: `read` returns `line#anchor|content`. Line numbers select the \
          edit position; the anchor verifies that line's content. Pass it, e.g. \
-         pos=\"12#AB\", to `edit`. An edit changes only that line's anchor; inserts \
-         and deletes shift line numbers, so use the anchors returned by the edit.\n\
-         3. Editing: `edit` takes `files: [{{path, edits: []}}]` and patches every \
-         file in one call, so a refactor across files is one call. Positions are \
-         line numbers valid against the file as it is now, applied bottom-up; \
-         `lines` is the new content only: strip the `line#anchor|` prefix from \
-         read/grep output and never paste diff markers into it. Any stale anchor \
-         rejects the whole call (E_STALE_ANCHOR) and returns the current anchor \
-         table; nothing is written in that case, so re-read and retry.\n\
+         pos=\"12#AB\", to `patch`. A patch changes only that line's anchor; \
+         inserting and deleting lines shift the numbers below, so use the anchors \
+         the patch returned.\n\
+         3. Editing: `patch` takes `files: [{{path, pos, end, lines}}]` and changes \
+         every entry in one call, so a refactor across files or several places in \
+         one file is a single call. `pos`/`end` are the first and last line of the \
+         range, addressed against the file as it is now; `lines` is the new \
+         content, one entry per line, and `[]` deletes the range. An entry never \
+         carries the `line#anchor|` prefix from read/grep output or diff markers. \
+         Nothing is written until every entry validates: a stale anchor rejects \
+         the whole call (E_STALE_ANCHOR) and returns the current anchor table, so \
+         re-read and retry.\n\
          4. Verify changes (build/tests) before claiming success. Report failures \
          honestly and keep responses concise.\n\
          5. Long output: a tool result too large to inline is replaced by the path \
@@ -1997,22 +2000,18 @@ mod tests {
     /// A refactor that spans files is one call. Both files are written, and the
     /// positions are relative to each file's own pre-edit snapshot.
     #[tokio::test]
-    async fn one_edit_call_patches_several_files() {
+    async fn one_patch_call_changes_several_files() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a1\na2\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "b1\nb2\n").unwrap();
         let (agent, _backend) = run_one_tool(
             dir.path(),
             test_config(dir.path()),
-            "edit",
+            "patch",
             json!({ "files": [
-                { "path": "a.txt", "edits": [
-                    { "op": "replace", "pos": 2, "lines": ["A2"] }
-                ]},
-                { "path": "b.txt", "edits": [
-                    { "op": "insert_after", "pos": 1, "lines": ["B1.5"] },
-                    { "op": "delete", "pos": 2 }
-                ]}
+                { "path": "a.txt", "pos": "2", "end": "2", "lines": ["A2"] },
+                { "path": "b.txt", "pos": "1", "end": "1", "lines": ["b1", "B1.5"] },
+                { "path": "b.txt", "pos": "2", "end": "2", "lines": [] }
             ]}),
         )
         .await;
@@ -2037,14 +2036,10 @@ mod tests {
         let (agent, _backend) = run_one_tool(
             dir.path(),
             test_config(dir.path()),
-            "edit",
+            "patch",
             json!({ "files": [
-                { "path": "a.txt", "edits": [
-                    { "op": "replace", "pos": 2, "lines": ["A2"] }
-                ]},
-                { "path": "b.txt", "edits": [
-                    { "op": "replace", "pos": "2#ZZ", "lines": ["B2"] }
-                ]}
+                { "path": "a.txt", "pos": "2", "end": "2", "lines": ["A2"] },
+                { "path": "b.txt", "pos": "2#ZZ", "end": "2", "lines": ["B2"] }
             ]}),
         )
         .await;

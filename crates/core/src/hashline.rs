@@ -69,47 +69,33 @@ pub struct PosSpec {
 }
 
 impl PosSpec {
-    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
-        match value {
-            serde_json::Value::Number(n) => n
-                .as_u64()
-                .filter(|v| *v > 0)
-                .map(|v| PosSpec {
-                    line: v as usize,
-                    anchor: None,
-                })
-                .ok_or_else(|| "line number must be a positive integer".to_string()),
-            serde_json::Value::String(s) => {
-                let s = s.trim();
-                let (line, anchor) = match s.split_once('#') {
-                    // Models paste the whole `2#TK|beta line two` line they see
-                    // in `read`/`grep` output. The anchor ends at `|`, which is
-                    // never part of the alphabet, so take the prefix.
-                    Some((l, a)) => (l.trim(), Some(a.trim().to_ascii_uppercase())),
-                    None => (s, None),
-                };
-                let anchor =
-                    anchor.map(|a| a.split('|').next().unwrap_or_default().trim().to_string());
-                let line: usize = line
-                    .parse()
-                    .map_err(|_| format!("invalid line number `{line}`"))?;
-                if line == 0 {
-                    return Err("line numbers are 1-based".to_string());
-                }
-                if let Some(a) = &anchor {
-                    if !(MIN_WIDTH..=MAX_WIDTH).contains(&a.len())
-                        || !a.bytes().all(|b| ALPHABET.contains(&b))
-                    {
-                        return Err(format!("invalid anchor `{a}`"));
-                    }
-                }
-                Ok(PosSpec {
-                    line,
-                    anchor: anchor.filter(|a| !a.is_empty()),
-                })
-            }
-            _ => Err("pos must be a number or a string like \"12#AB\"".to_string()),
+    pub fn parse(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        let (line, anchor) = match s.split_once('#') {
+            // Models paste the whole `2#TK|beta line two` line they see in
+            // `read`/`grep` output. The anchor ends at `|`, which is never part
+            // of the alphabet, so take the prefix.
+            Some((l, a)) => (l.trim(), Some(a.trim().to_ascii_uppercase())),
+            None => (s, None),
+        };
+        let anchor = anchor.map(|a| a.split('|').next().unwrap_or_default().trim().to_string());
+        let line: usize = line
+            .parse()
+            .map_err(|_| format!("invalid line number `{line}`"))?;
+        if line == 0 {
+            return Err("line numbers are 1-based".to_string());
         }
+        if let Some(a) = &anchor {
+            if !(MIN_WIDTH..=MAX_WIDTH).contains(&a.len())
+                || !a.bytes().all(|b| ALPHABET.contains(&b))
+            {
+                return Err(format!("invalid anchor `{a}`"));
+            }
+        }
+        Ok(PosSpec {
+            line,
+            anchor: anchor.filter(|a| !a.is_empty()),
+        })
     }
 
     pub fn display(&self) -> String {
@@ -132,12 +118,12 @@ mod tests {
     fn pos_accepts_a_pasted_read_line() {
         // `read` prints `2#TK|beta line two`; a model pasting the whole thing
         // into pos means the anchor, not an error.
-        let spec = PosSpec::parse(&serde_json::json!("2#TK|beta line two")).unwrap();
+        let spec = PosSpec::parse("2#TK|beta line two").unwrap();
         assert_eq!(spec.line, 2);
         assert_eq!(spec.anchor.as_deref(), Some("TK"));
         assert_eq!(spec.display(), "2#TK");
         // Junk is still junk.
-        assert!(PosSpec::parse(&serde_json::json!("x#TK")).is_err());
+        assert!(PosSpec::parse("x#TK").is_err());
     }
 
     #[test]
@@ -207,14 +193,16 @@ mod tests {
 
     #[test]
     fn pos_spec_parses_number_and_anchor() {
-        let p = PosSpec::parse(&serde_json::json!(12)).unwrap();
+        let p = PosSpec::parse("12").unwrap();
         assert_eq!(p.line, 12);
         assert!(p.anchor.is_none());
-        let p = PosSpec::parse(&serde_json::json!("7#zp")).unwrap();
+        let p = PosSpec::parse("7#zp").unwrap();
         assert_eq!(p.line, 7);
         assert_eq!(p.anchor.as_deref(), Some("ZP"));
-        assert!(PosSpec::parse(&serde_json::json!("0")).is_err());
-        assert!(PosSpec::parse(&serde_json::json!("3#0O")).is_err());
+        assert!(PosSpec::parse("0").is_err());
+        assert!(PosSpec::parse("3#0O").is_err());
+        // A model that invents an anchor has no line either.
+        assert!(PosSpec::parse("ilyn").is_err());
     }
 
     #[test]

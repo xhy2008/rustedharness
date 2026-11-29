@@ -1,5 +1,41 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：`edit` → `patch`，一种形状四个必填字段（2026-11-29）
+
+`edit` 的 `files[].edits[{op, pos?, end?, lines?, oldText?, newText?, all?}]` 换成了
+`patch` 的 `files[{path, pos, end, lines}]`。没有 `op`、没有 `remove`、也没有单独的
+`replace` 工具：**`lines: []` 就是删除**，同一 `path` 可以出现多次，按同一快照自下而上
+应用，整批全成或全不动。`replace_text`（文本替换 + `all` 全局改名）随之删除，
+`edit.enableReplaceText` 配置项一并删掉。
+
+为什么是这个形状（都是实测，细节见 `docs/tool-testing.md` §12）：
+
+1. **`end` 必填**是唯一一次"一行 schema 改动同时救活范围编辑和删除"：2B 在
+   `pos`/`lines`/`[]` 都写清楚的情况下仍然 0/4 改范围、0/4 删除（它永远不写可选的
+   `end`）；改成必填、单行就重复同一行之后，2B 变成 4/4 和 4/4，四个大模型也不受影响。
+2. **不拆 `replace`**：两个 2B/9B 在没有任何 read 上下文时都先 `read`（4/4），
+   `replace` 唯一的卖点"省一次 read"没被用过；把它和 `patch` 并排放，2B 在"全局改名"
+   上选了 `replace` 却漏掉 `all:true`（把 `all` 设成必填后它填 `false`）——多一条用错的
+   路，没有多一个能力。全局改名改用同一 `path` 的多条 entry，9B 自己就这么干。
+3. **不剥前缀、不加容错**：2B 会把 `read` 的 `#VB|` 抄进 `lines`（4/4），但这是它模仿
+   "行长什么样"，不是 schema 的问题——给它一张没有锚点列的 `read` 表，它会自己写出
+   `3#OTHER`。工具**逐字节写入**，用例 `lines 原样写入，不剥任何前缀` 锁住这一点。
+4. **描述补一条插入示例**：DeepSeek 在"插入"上把 `end` 写成 `"ilyn"`/`" legend"`/
+   `" Terraria"`（字段没有可抄的锚点就自由生成），补示例后 DeepSeek/Qwen 都是 15/15。
+
+改动面：`crates/core/src/tools/edit.rs` → `patch.rs`（重写，`Change{pos,end,lines}` +
+`apply_changes`），`hashline::PosSpec::parse` 改为收 `&str`（数字分支随 `Value` 一起
+删除），系统提示第 2/3 条改写，TUI 工具卡片改数 `changes`，Web 卡片同理，
+`script/tool-test.py` 的 edit 区重写为 patch 区 **29 条**，`live-tool-test.py` 的 2 条
+edit 用例换成 3 条 patch 用例。
+
+验证：core 232 单测、tool-test **111/111**、web-ui **114/114**；真模型 2B **12/14**
+（两条 patch 是 `warn`：把"改成"写成"插入"、范围合并多删一行）；DeepSeek-V4.1-Flash 与
+Qwen3.8-27B 在新描述下 5 个用例 × 3 次全部结构正确。
+
+没解决：2B 的"插入"仍然写错（它不重复原行，等于覆盖），`end` 填成相邻行（9-10 合并
+时填 11）。两条都只体现在 diff 里，靠 fresh anchors 或再读一遍能看见。
+
 ## 已完成：工具 schema 对模型可见的部分（2026-11-28）
 
 1. **`$defs`/`$ref` 内联**：`schema_of` 现在把定义就地展开（`tools/mod.rs::inline_refs`）。
@@ -19,7 +55,7 @@
 哈希行号（`12#AB`）是 edit 的核心：行号选位置，锚点校验那一行**内容**没变，所以文件在
 "读"和"改"之间被动过时会整批拒绝，而不是改错行。之前只有 1 条往返用例，现在补齐：
 
-单测（`crates/core/src/tools/edit.rs`，+4）：
+单测（`crates/core/src/tools/patch.rs`，+4）：
 
 1. `end_anchor_is_verified_too` —— `pos` 和 `end` 两个锚点都校验，`end` 错就 stale。
 2. `a_shifted_line_is_stale` —— 内容没变但行号被顶掉一行，锚点必须失效（这正是它的意义）。
@@ -529,7 +565,7 @@ CI 的 GUI 任务一直红在 `tauri::generate_context!()` 找不到 `crates/gui
 2. **行内 CR 不再丢失**。`apply_edits` 不再对所有行执行 `replace('\r', "")`；
    `str::lines()` 已经处理 CRLF，行内 CR 原样保留并参与往返重建。
 3. **严格 UTF-8 / binary 检测**。`is_binary` 对完整文件做 `from_utf8` 校验，任意非法
-   字节都拒绝；`read`/`edit`/`grep` 不再用 `from_utf8_lossy` 把坏字节变成 `U+FFFD`。
+   字节都拒绝；`read`/`patch`/`grep` 不再用 `from_utf8_lossy` 把坏字节变成 `U+FFFD`。
 4. **插入边界冲突**。`insert_after N` 与 `insert_before N + 1` 是同一个插入 slot，
    同一 slot 多次插入现在返回 `E_OVERLAP`，不再由排序决定先后。
 5. **移除 `looks_decorated` 卫生检查**。`lines[]` 不再检测 `read` 前缀或 unified-diff

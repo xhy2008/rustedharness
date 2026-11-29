@@ -84,22 +84,26 @@ CASES = [
          prompt="用 write 工具创建 hello.txt，内容是 hello live model。",
          # reading it back to confirm is normal, not a failure
          tools=["write", "read"], files={"hello.txt": "hello live model"}),
-    # Known-hard for a 2B model: it has to copy `oldText` and invent `newText`.
-    # Reported as a warning, not a failure - the plumbing is covered by
-    # script/tool-test.py, which hands the tool the exact arguments.
-    dict(area="edit", name="改一处文本",
-         prompt="用 edit 工具把 notes.txt 里的 beta 改成 BETA，用 replace_text。",
-         tools=["edit"], soft=True,
-         files={"notes.txt": "alpha line one\nBETA line two\ngamma line three\n"}),
     # The headline workflow: read prints `3#VB|const LIMIT…`, the model hands
-    # that anchor back in `pos`, and the tool verifies the line still matches.
-    # A 2B model reads the anchor correctly but rarely fills `lines[]`, so this
-    # is a warning rather than a gate.
-    dict(area="edit", name="锚点编辑：读到的锚点改第 3 行",
-         prompt="先 read src/main.rs，然后用 edit 把第 3 行改成 `const LIMIT: usize = 1000;`。"
-                "pos 用你读到的第 3 行锚点（形如 \"3#AB\"），新内容放在 lines 数组里。只调用工具。",
-         tools=["edit", "read"], soft=True,
+    # that anchor back as `pos`, and the tool verifies the line still matches.
+    # A 2B model gets the anchor right but sometimes forgets `end`, so this is a
+    # warning rather than a gate.
+    dict(area="patch", name="锚点改一行",
+         prompt="先 read src/main.rs，然后用 patch 把第 4 行改成 `const LIMIT: usize = 1000;`。"
+                "pos 和 end 都用你读到的第 4 行锚点（形如 \"4#AB\"），新内容放在 lines 数组里。",
+         tools=["patch", "read"], soft=True,
          files={"src/main.rs": ("~", "const LIMIT: usize = 1000;")}),
+    # Ranges are where a required `end` earns its keep.
+    dict(area="patch", name="锚点改一段",
+         prompt="先 read src/main.rs，然后用 patch 把第 9-10 行合并成一行 `}`。"
+                "pos 用第 9 行的锚点，end 用第 10 行的锚点，lines 是 `[\"}\"]`。",
+         tools=["patch", "read"], soft=True,
+         files={"src/main.rs": ("~", "}")}),
+    # Deletion is `lines: []`; the description spells that out.
+    dict(area="patch", name="锚点删一段",
+         prompt="先 read notes.txt，然后用 patch 把第 2 行删掉，删的方式是 lines 传空数组 []。",
+         tools=["patch", "read"], soft=True,
+         files={"notes.txt": "alpha line one\ngamma line three\n"}),
     dict(area="bash", name="跑一条 shell 命令",
          prompt="用 shell 工具执行 `echo live-ok`，把输出告诉我。",
          tools=["bash", "shell", "run", "powershell"], answer="live-ok"),

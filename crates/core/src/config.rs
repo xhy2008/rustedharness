@@ -570,10 +570,9 @@ impl ThinkingLevel {
 pub struct EditConfig {
     /// Hashline anchor width, 2..=4 characters.
     pub anchor_width: usize,
-    /// Cap on edits per call; `None` means unlimited. Set to 1 to degrade to
-    /// single-patch behaviour for weak models.
+    /// Cap on changes per file in one call; `None` means unlimited. Set to 1 to
+    /// degrade to single-patch behaviour for weak models.
     pub max_ops_per_call: Option<usize>,
-    pub enable_replace_text: bool,
     pub diagnostics_timeout_ms: u64,
 }
 
@@ -582,7 +581,6 @@ impl Default for EditConfig {
         Self {
             anchor_width: 2,
             max_ops_per_call: None,
-            enable_replace_text: true,
             diagnostics_timeout_ms: 2_000,
         }
     }

@@ -3238,8 +3238,11 @@ try {
         return key + ': ' + object[key].replace(/\s+/g, ' ').slice(0, 130);
       }
     }
-    if (Array.isArray(object.edits)) {
-      return object.edits.length + ' edits' + (object.path ? ' · ' + object.path : '');
+    if (Array.isArray(object.files) && object.files.length) {
+      const first = object.files[0] || {};
+      const where = typeof first.path === 'string' ? first.path : '';
+      const count = object.files.length;
+      return count + (count === 1 ? ' change' : ' changes') + (where ? ' · ' + where : '');
     }
     const text = prettyArgs(value).replace(/\s+/g, ' ').trim();
     return text.length > 130 ? text.slice(0, 130) + '…' : text;

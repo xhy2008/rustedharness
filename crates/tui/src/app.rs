@@ -2869,31 +2869,33 @@ fn tool_summary(name: &str, raw: &str) -> String {
             (Some(pattern), None) => pattern,
             _ => first_string(&value, raw),
         },
-        "edit" => {
-            let files = value
+        "patch" => {
+            let entries = value
                 .get("files")
                 .and_then(serde_json::Value::as_array)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
-            let edits: usize = files
-                .iter()
-                .map(|file| {
-                    file.get("edits")
-                        .and_then(serde_json::Value::as_array)
-                        .map_or(0, Vec::len)
-                })
-                .sum();
-            match (files.len(), edits) {
+            let paths = |value: &serde_json::Value| {
+                value
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            // One call may carry several changes for the same file; the card
+            // names the file once and counts the changes.
+            let mut files: Vec<(String, usize)> = Vec::new();
+            for entry in entries {
+                let Some(path) = paths(entry) else { continue };
+                match files.iter_mut().find(|(known, _)| *known == path) {
+                    Some((_, count)) => *count += 1,
+                    None => files.push((path, 1)),
+                }
+            }
+            let changes: usize = files.iter().map(|(_, count)| count).sum();
+            match (files.len(), changes) {
                 (0, _) => first_string(&value, raw),
-                (1, n) => format!(
-                    "{}  ({n} edit{})",
-                    files[0]
-                        .get("path")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("?"),
-                    plural(n)
-                ),
-                (m, n) => format!("{m} files  ({n} edit{})", plural(n)),
+                (1, n) => format!("{}  ({n} change{})", files[0].0, plural(n)),
+                (m, n) => format!("{m} files  ({n} change{})", plural(n)),
             }
         }
         "lsp" => match (text("op"), text("path")) {
@@ -3705,26 +3707,27 @@ mod tests {
         assert!(stored.contains("2048"), "{stored}");
     }
 
-    /// The tool card names the file for a single-file patch and counts files when
-    /// one call spans several.
+    /// The tool card names the file for a single-file patch, counts the changes
+    /// when one file appears more than once, and counts files when the call
+    /// spans several.
     #[test]
-    fn the_edit_card_summarises_every_file_in_the_call() {
+    fn the_patch_card_summarises_every_file_in_the_call() {
         let one = tool_summary(
-            "edit",
-            r#"{"files":[{"path":"src/lib.rs","edits":[{"op":"replace","pos":1},{"op":"delete","pos":2}]}]}"#,
+            "patch",
+            r#"{"files":[{"path":"src/lib.rs","pos":"1","end":"1","lines":["x"]},{"path":"src/lib.rs","pos":"3","end":"3","lines":[]}]}"#,
         );
-        assert_eq!(one, "src/lib.rs (2 edits)");
+        assert_eq!(one, "src/lib.rs (2 changes)");
         let many = tool_summary(
-            "edit",
-            r#"{"files":[{"path":"a.rs","edits":[{"op":"replace","pos":1}]},{"path":"b.rs","edits":[{"op":"replace","pos":3}]}]}"#,
+            "patch",
+            r#"{"files":[{"path":"a.rs","pos":"1","end":"1","lines":["x"]},{"path":"b.rs","pos":"3","end":"3","lines":["y"]}]}"#,
         );
-        assert_eq!(many, "2 files (2 edits)");
+        assert_eq!(many, "2 files (2 changes)");
         assert_eq!(
             tool_summary(
-                "edit",
-                r#"{"files":[{"path":"a.rs","edits":[{"op":"delete","pos":1}]}]}"#
+                "patch",
+                r#"{"files":[{"path":"a.rs","pos":"1","end":"1","lines":[]}]}"#
             ),
-            "a.rs (1 edit)"
+            "a.rs (1 change)"
         );
     }
 

@@ -178,19 +178,27 @@ neighbouring lines, and encodes the hash in a short alphabet. `read` emits
 `line#anchor|content`; the line number is authoritative and the anchor only
 confirms that the line still has the content the model saw. Identical lines
 therefore share an anchor; collisions are accepted because the hash is a guard,
-not an identity. `edit` validates anchors against one snapshot, sorts operations
-bottom-up, rejects overlapping ranges and duplicate insertion points, and
-applies nothing unless the whole batch is valid. The file is re-read before
-writing to detect external changes. `write` appends to existing files instead of
-truncating.
+not an identity. `patch` validates anchors against one snapshot, applies the
+changes bottom-up, rejects overlapping ranges, and writes nothing unless the
+whole batch is valid. The file is re-read before writing to detect external
+changes. `write` appends to existing files instead of truncating.
 
-A call carries `files: [{path, edits}]`, so a refactor across files is one
-call and one decision: `prepare_files` reads and validates every file into
-`PreparedFile` values without touching the disk, all snapshots are re-checked
-after that, and only then is anything written. A stale anchor in the last file
-therefore leaves the first file untouched. `replace_text` gained `all`, which is
-what makes a symbol rename across a tree a single op instead of one edit per
-occurrence.
+A call carries `files: [{path, pos, end, lines}]` - one entry per change, and
+the same path may repeat - so a refactor across files and a rename across
+several places are the same call and the same decision: `prepare_files` groups
+the entries by path, reads and validates every file into `PreparedFile` values
+without touching the disk, all snapshots are re-checked after that, and only
+then is anything written. A stale anchor in the last file therefore leaves the
+first file untouched.
+
+There is one shape and no `op` field on purpose. Every earlier variant with
+optional content fields let a grammar-constrained model end the call as soon as
+the required field was filled: `edit` had `required: ["op"]`, so a model could
+emit `{"op":"replace_text","pos":"2#TK"}` and stop, having dropped `newText`,
+and `pos` was invented whenever `op` did not need one. Measurements against
+small and hosted models (see `docs/tool-testing.md` §12) settled the current
+form: `pos`, `end` and `lines` are required, so there is no cheapest branch, and
+`lines: []` is the only way to say "delete".
 
 ### Token accounting
 

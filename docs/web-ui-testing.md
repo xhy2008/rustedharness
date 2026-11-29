@@ -68,7 +68,7 @@ python3 script/web-ui-test.py --no-start       # 复用已经在 7499/7498 跑�
 | `reason` | 先 `reasoning_content` 再 `content` | 思考块折叠、字数 |
 | `tool` | 一次 `bash` 工具调用；拿到结果后再回一段文本 | 工具卡片：运行中/完成/输出/折叠 |
 | `todo` | 一次 `todo` 工具调用（3 项不同状态） | 待办卡片、chase |
-| `edit` | 一次 `edit` 工具调用（`files` 形状） | 工具卡片参数渲染 |
+| `patch` | 一次 `write` 工具调用（`patch` 已无桩场景：卡片由 `tool` 覆盖） | 工具卡片参数渲染 |
 | `slow` | 每 400 ms 一块，持续约 10 秒 | 停止按钮、排队 |
 | `long` | 200 块长文本（约 40 KB） | 虚拟列表、跟随滚动 |
 | `usage` | 末尾带 usage（含 cached_tokens） | token 统计、缓存命中率 |

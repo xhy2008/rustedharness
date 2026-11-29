@@ -1,8 +1,8 @@
 //! Tool registry, shared context and built-in tools.
 
-pub mod edit;
 pub mod fs_tools;
 pub mod lsp_tool;
+pub mod patch;
 pub mod search;
 pub mod shell_tool;
 pub mod todo;
@@ -178,7 +178,7 @@ impl ToolRegistry {
         };
         insert(Arc::new(fs_tools::ReadTool));
         insert(Arc::new(fs_tools::WriteTool));
-        insert(Arc::new(edit::EditTool));
+        insert(Arc::new(patch::PatchTool));
         insert(Arc::new(search::GrepTool));
         insert(Arc::new(search::GlobTool));
         insert(Arc::new(shell_tool::ShellTool::new(
@@ -373,24 +373,22 @@ mod tests {
     /// strict tool mode rejects `$ref` outright: the definitions are inlined.
     #[test]
     fn schema_definitions_are_inlined() {
-        let schema = crate::tools::edit::EditTool.schema();
+        let schema = crate::tools::patch::PatchTool.schema();
         assert!(!schema.to_string().contains("$defs"));
         assert!(!schema.to_string().contains("$ref"));
         // The nesting has to survive inlining, not disappear.
-        let edits = schema
-            .pointer("/properties/files/items/properties/edits/items")
-            .expect("files[].edits is still described");
-        assert_eq!(edits["type"], "object");
-        for field in ["op", "pos", "end", "lines", "oldText", "newText", "all"] {
-            assert!(
-                edits["properties"].get(field).is_some(),
-                "missing {field} in {edits}"
-            );
+        let item = schema
+            .pointer("/properties/files/items")
+            .expect("files[] items are still described");
+        assert_eq!(item["type"], "object");
+        // Every field the model must fill has a type and is required: a
+        // partially filled change is always a bug, never a default.
+        assert_eq!(item["required"], json!(["path", "pos", "end", "lines"]));
+        for field in ["path", "pos", "end"] {
+            assert_eq!(item["properties"][field]["type"], "string", "{field}");
         }
-        assert_eq!(edits["required"], json!(["op"]));
-        // `Value` fields would otherwise carry no type at all.
-        assert_eq!(edits["properties"]["pos"]["type"], "string");
-        assert_eq!(edits["properties"]["end"]["type"], "string");
+        assert_eq!(item["properties"]["lines"]["type"], "array");
+        assert_eq!(item["properties"]["lines"]["items"]["type"], "string");
     }
 
     #[test]
