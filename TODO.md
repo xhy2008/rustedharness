@@ -20,12 +20,17 @@
 
 测试（`agent.rs`）：
 - `the_batch_plan_serialises_anything_that_can_write`：`[read, grep, glob, patch, read,
-  bash, todo, no-such-tool, grep]` → `[[0,1,2],[3],[4],[5],[6],[7,8]]`；
+  write, todo, no-such-tool, grep]` → `[[0,1,2],[3],[4],[5],[6],[7,8]]`；
   `lsp rename apply` 是屏障，`lsp diagnostics/references` 可并发。把 `can_share` 改成
   `Some(_) => true` 就变红。
 - `reads_in_one_message_run_together_in_request_order`：进程内起一个每个连接延迟 400 ms
   的静态页服务器，一条消息里两个 `read` 抓它，断言总耗时 < 700 ms 且结果顺序是
   `r1, r2`。把 `can_share` 改成 `Some(_) => false` → 810 ms，红。
+
+**CI 曾在 Windows 上红过一次**：用例里写死了 `bash`，而 Windows 的内建 shell 工具叫
+`powershell`，于是它变成"未知工具"（未知工具可以随意并发），`[write... ]` 那组多并了一个。
+改成写死的 `write`（每个平台都有的内建工具）后与平台无关。教训：**测试里不要按名字引用
+平台相关的工具**，`bash`/`powershell` 只能通过 `ShellSpec::detect(..).tool_name()` 取。
 
 验证：core 235（+2）、`tool-test.py` 112/112、`web-ui-test.py` 114/114、
 MiniCPM5-2B live 13/14（已知的 warn：删一段）。

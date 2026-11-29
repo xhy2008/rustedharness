@@ -2302,7 +2302,7 @@ mod tests {
             prepared("glob", json!({ "pattern": "**/*.rs" })),
             prepared("patch", json!({ "files": [] })),
             prepared("read", json!({ "path": "b.txt" })),
-            prepared("bash", json!({ "command": "true" })),
+            prepared("write", json!({ "path": "c.txt", "content": "x" })),
             prepared("todo", json!({})),
             prepared("no-such-tool", json!({})),
             prepared("grep", json!({ "pattern": "y" })),
