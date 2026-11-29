@@ -191,10 +191,9 @@ impl Tool for TodoTool {
     }
 
     fn description(&self) -> String {
-        "Maintain the session task list. Omit items to query. With items, replaces \
-         the list; merge=true updates/inserts by id. Every call returns the full list. \
-         When a turn ends with pending/in_progress items, the harness injects a chase \
-         message (at most 3 times per stall event)."
+        "Maintain the session task list: omit items to query, `items` replaces the \
+         list, merge=true updates by id. Returns the full list; unfinished items at \
+         turn end trigger a chase reminder."
             .to_string()
     }
 

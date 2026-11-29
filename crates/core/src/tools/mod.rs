@@ -297,7 +297,45 @@ pub fn schema_of<T: schemars::JsonSchema>() -> Value {
         object.remove("title");
         object.insert("additionalProperties".into(), Value::Bool(false));
     }
+    strip_validation_noise(&mut schema);
     schema
+}
+
+/// Drop the keywords a validator needs and a model does not: numeric bounds and
+/// formats, `default: null`, and the `["string","null"]` union an `Option`
+/// produces. They cost tokens on every call, and a grammar built from them only
+/// gains the ability to emit `null` - which no model does and no tool wants.
+fn strip_validation_noise(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for key in [
+                "format",
+                "minimum",
+                "maximum",
+                "exclusiveMinimum",
+                "default",
+            ] {
+                map.remove(key);
+            }
+            if let Some(Value::Array(types)) = map.get_mut("type") {
+                types.retain(|kind| kind.as_str() != Some("null"));
+                if types.len() == 1 {
+                    if let Some(single) = types.first().cloned() {
+                        map.insert("type".into(), single);
+                    }
+                }
+            }
+            for child in map.values_mut() {
+                strip_validation_noise(child);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                strip_validation_noise(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn inline_refs(schema: &mut Value) {
@@ -402,5 +440,38 @@ mod tests {
         assert!(schema.get("$schema").is_none());
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["properties"]["path"]["type"], "string");
+    }
+
+    /// Numeric bounds, formats and `default: null` are for validators. A model
+    /// that saw `"type": ["integer", "null"]` could legally answer `null`, and
+    /// every call pays for the tokens.
+    #[test]
+    fn schema_keeps_only_what_a_model_needs() {
+        #[derive(schemars::JsonSchema)]
+        struct Args {
+            /// How many.
+            #[allow(dead_code)] // read through the generated schema
+            limit: Option<usize>,
+            #[allow(dead_code)]
+            raw: Option<bool>,
+            #[allow(dead_code)]
+            mode: Option<Mode>,
+        }
+        #[derive(schemars::JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        #[allow(dead_code)] // read through the generated schema
+        enum Mode {
+            Fast,
+            Slow,
+        }
+        let schema = schema_of::<Args>();
+        assert_eq!(schema["properties"]["limit"]["type"], "integer");
+        assert_eq!(schema["properties"]["raw"]["type"], "boolean");
+        assert_eq!(schema["properties"]["limit"]["description"], "How many.");
+        for property in schema["properties"].as_object().unwrap().values() {
+            for key in ["format", "minimum", "maximum", "default"] {
+                assert!(property.get(key).is_none(), "{key} in {property}");
+            }
+        }
     }
 }

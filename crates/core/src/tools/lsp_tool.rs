@@ -11,30 +11,29 @@ use crate::tools::{parse_args, schema_of, Tool, ToolContext, ToolOutput};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct LspArgs {
-    /// Operation to perform.
     pub op: LspOp,
-    /// Server id for `install`/`restart`, e.g. rust-analyzer.
+    /// install/restart: server id, e.g. rust-analyzer.
     #[serde(default)]
     pub server: Option<String>,
-    /// Path relative to the workspace root (or absolute inside it).
+    /// File to ask about.
     #[serde(default)]
     pub path: Option<String>,
-    /// 1-based line. Required for position-based operations.
+    /// 1-based line (position ops).
     #[serde(default)]
     pub line: Option<u32>,
-    /// 1-based column (Unicode scalar values).
+    /// 1-based column (position ops).
     #[serde(default)]
     pub column: Option<u32>,
-    /// New name for `rename`, or a query for `workspace_symbols`.
+    /// New name (rename) or query (workspace_symbols).
     #[serde(default)]
     pub symbol: Option<String>,
-    /// `rename` only: write the workspace edit (default false = preview).
+    /// rename: write the edit (default false = preview).
     #[serde(default)]
     pub apply: Option<bool>,
-    /// Per-request timeout in milliseconds (default 5000).
+    /// Request timeout in ms (default 5000).
     #[serde(default)]
     pub timeout_ms: Option<u64>,
-    /// Maximum number of results (default 50, max 200).
+    /// Max results (default 50, max 200).
     #[serde(default)]
     pub limit: Option<usize>,
 }
@@ -57,15 +56,29 @@ impl Tool for LspTool {
 
     fn description(&self) -> String {
         "Code intelligence via a language server (precise) or the built-in \
-         name-based index (fallback); results are annotated with \
-         match=\"lsp-precise\" or match=\"name-based\". rename previews unless \
-         apply=true. `install`/`restart` manage servers and take `server` \
-         instead of `path`."
+         name-based index (fallback); results say which via match=\"lsp-precise\" or \
+         match=\"name-based\". rename previews unless apply=true. install downloads \
+         a server (the user is asked first), restart restarts one; both take \
+         `server` instead of `path`."
             .to_string()
     }
 
     fn schema(&self) -> Value {
-        schema_of::<LspArgs>()
+        let mut schema = schema_of::<LspArgs>();
+        // The twelve ops as one flat enum. `LspOp`'s doc comments would render
+        // as a three-branch `oneOf`, which repeats the operation list and costs
+        // ~400 characters; the description already explains install/restart.
+        if let Some(op) = schema.pointer_mut("/properties/op") {
+            *op = json!({
+                "type": "string",
+                "enum": [
+                    "definition", "type_definition", "implementation", "references",
+                    "hover", "document_symbols", "workspace_symbols", "call_hierarchy",
+                    "rename", "diagnostics", "install", "restart",
+                ],
+            });
+        }
+        schema
     }
 
     /// Diagnostics for a whole file, or a symbol tree, can run to pages. Unlike

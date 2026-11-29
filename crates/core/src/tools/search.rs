@@ -344,9 +344,7 @@ impl Tool for GlobTool {
     }
 
     fn description(&self) -> String {
-        "Find files by gitignore-aware path glob (e.g. \"**/*.rs\"), sorted by \
-         modification time (newest first). Complements grep for structural discovery."
-            .to_string()
+        "Find files by gitignore-aware glob (e.g. \"**/*.rs\"), newest first.".to_string()
     }
 
     fn schema(&self) -> Value {

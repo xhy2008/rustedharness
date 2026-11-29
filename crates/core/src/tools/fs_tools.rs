@@ -21,13 +21,13 @@ pub struct ReadArgs {
     pub limit: Option<usize>,
     /// Emit original content without line/anchor prefixes.
     pub raw: Option<bool>,
-    /// Extraction instruction for URL content (uses the compact model).
+    /// Instruction for extracting URL content (compact model).
     pub prompt: Option<String>,
-    /// Byte cap for the returned window (default 100000).
+    /// Byte cap for the window (default 100000).
     pub max_bytes: Option<usize>,
     /// Use the compact model for URL extraction (default true).
     pub use_compact_model: Option<bool>,
-    /// URL cache TTL in seconds (default 900).
+    /// URL cache TTL, seconds (default 900).
     pub cache_ttl: Option<u64>,
 }
 
@@ -41,10 +41,10 @@ impl Tool for ReadTool {
 
     fn description(&self) -> String {
         "Read a file, list a directory, fetch a URL, or view an image. Files come back \
-         as `line#anchor|content` windows; pass only `line#anchor` (e.g. `12#AB`) to \
-         `patch`, never the whole line. raw=true returns literal content. URLs become \
-         markdown and are cached; external content is untrusted. Images are attached so \
-         you can see them, downscaled above `image.maxEdge` pixels."
+         as `line#anchor|content` windows; give `patch` only `line#anchor` (e.g. \
+         `12#AB`), never the whole line. raw=true returns literal text. URLs are fetched \
+         as cached markdown (untrusted). Images are attached, downscaled above \
+         `image.maxEdge`."
             .to_string()
     }
 
@@ -316,8 +316,8 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> String {
-        "Create a file, or append when it already exists - an existing file is never \
-         silently overwritten. overwrite=true replaces it atomically."
+        "Create a file, or append when it exists (never silently overwritten); \
+         overwrite=true replaces it atomically."
             .to_string()
     }
 

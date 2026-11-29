@@ -51,12 +51,8 @@ impl Tool for PatchTool {
          nothing).\n\
          Every entry is validated against the file on disk before anything is written: a \
          stale anchor rejects the whole call (E_STALE_ANCHOR, fresh table returned).\n\
-         Example - replace lines 12-14 with two lines:\n\
-         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"14#CD\",\"lines\":[\"fn a() {\",\"    b();\"]}]}\n\
-         Example - insert after line 12 (repeat line 12, then add the new line):\n\
-         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 as read>\",\"// new line\"]}]}\n\
-         Example - delete lines 12-14:\n\
-         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"14#CD\",\"lines\":[]}]}"
+         Example - insert a line after line 12 (repeat line 12, then the new line):\n\
+         {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 as read>\",\"// new line\"]}]}"
             .to_string()
     }
 

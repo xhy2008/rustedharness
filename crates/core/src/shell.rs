@@ -133,14 +133,14 @@ impl ShellSpec {
 
     pub fn description(&self) -> String {
         match self.family {
-            ShellFamily::Bash => "Execute a bash command in the session workspace. Every call \
-                 starts a new process; `cd` does not persist. Output is the pty's final screen \
-                 lines. Set run_in_background=true for long jobs, then `await` the pid."
+            ShellFamily::Bash => "Run a bash command in the workspace. Every call is a new \
+                 process; `cd` does not persist. Output is the pty's final screen lines. \
+                 Set run_in_background=true for long jobs, then `await` the pid."
                 .to_string(),
-            ShellFamily::PowerShell => "Execute a PowerShell command in the session workspace \
-                 (native Windows shell, not bash syntax). Every call starts a new process; `cd` \
-                 does not persist. Output is ConPTY's final screen lines. Set \
-                 run_in_background=true for long jobs, then `await` the pid."
+            ShellFamily::PowerShell => "Run a PowerShell command in the workspace (native \
+                 Windows shell, not bash syntax). Every call is a new process; `cd` does not \
+                 persist. Output is ConPTY's final screen lines. Set run_in_background=true \
+                 for long jobs, then `await` the pid."
                 .to_string(),
         }
     }
