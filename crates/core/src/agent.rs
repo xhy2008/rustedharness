@@ -619,8 +619,9 @@ impl Agent {
         self.reload_config()
     }
 
-    /// Which characters the TUI draws borders and rules with. Rendering reads
-    /// it from the config on every frame, so only a save is needed.
+    /// Which characters the TUI draws borders and rules with. Only the choice
+    /// is persisted here; the renderer holds it in a process-wide switch, so
+    /// the caller flips that as well after this returns.
     pub fn set_tui_glyphs(&self, glyphs: crate::config::Glyphs) -> Result<()> {
         self.config()
             .save_setting(&["tui", "glyphs"], json!(glyphs.label()))?;

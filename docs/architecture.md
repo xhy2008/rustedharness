@@ -430,7 +430,9 @@ the console renders them double (measured once at startup, `RH_AMBIWIDTH`
 overrides) and why nothing decorative is assumed to exist. Second, a console
 whose font has no box-drawing or braille glyphs cannot be repaired from inside
 the process: `tui.glyphs = ascii` draws the frame with `+ - |`, uses `-` for
-rules and folds the rest, and `/settings` applies it live. Paste is the same
+rules, and folds the rest - box drawing becomes `+ - |`, block elements become
+`#` - and `/settings` applies it live. The fold has one table (`narrow`), which
+is also what the footer uses for the `¥` it draws straight into the buffer. Paste is the same
 kind of boundary: the app enables bracketed paste so crossterm can report one
 `Event::Paste`, and because mouse capture stops the console from ever seeing a
 right click, the application reads the clipboard itself for `ctrl+v` and for a

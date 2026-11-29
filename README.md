@@ -296,8 +296,10 @@ cells we write with the font it was started with and nothing in a TUI can change
 that font, so on a console whose font has no box-drawing or braille glyphs the
 frame comes out as tofu, as a bitmap fallback, or one column wider than the
 layout measured. `ascii` draws the frame with `+ - |`, uses `-` for rules and
-folds every decorative glyph to plain text; `/settings` has the same row and
-applies it immediately. The font itself stays the terminal's setting.
+folds every decorative glyph to plain text - including box drawing and block
+elements, so a `tree` listing or a progress bar from tool output keeps its shape
+instead of disappearing; `/settings` has the same row and applies it
+immediately. The font itself stays the terminal's setting.
 
 `config show` redacts inline keys and header values.
 

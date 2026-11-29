@@ -44,8 +44,30 @@
 不填输入框、把一条确认改回 `notice()`、让 `border()` 永远返回 ROUNDED —— 五处各自变红。
 因为边框/折叠字符是进程级开关，`glyph_lock()` 现在同时串行化 ambiguous 与 ascii 两组测试。
 
-验证：`cargo test --workspace` 全绿（core 235、tui 57）、`clippy -D warnings` 干净、
+验证：`cargo test --workspace` 全绿（core 235、tui 58）、`clippy -D warnings` 干净、
 `web-ui-test.py` 114/114。
+
+事后自查又清掉几处自己引入的泥巴：
+
+- `file_view_dir()` 返回的 `(path, dir)` 里第二个元素已经没人读了 —— 改成
+  `file_view_path()`。
+- 文件列表回车分支里还留着"手工从 `rel` 里切出 `..` 的父目录"那一段，而 `browser_up`
+  已经接管了这件事，那段路径算出来就没人用 —— 先判 `..`，再拼路径。
+- `overlay_escape` 里先把 `overlay` 置 `None` 再 `browser_up` 是多余的（`browser_up`
+  自己会写 overlay，失败时保留原地更好）。
+- `Overlay::Slash` 选中服务器 id 的分支和 `complete_with` 是同一件事，合并。
+- `paste_text` 往 `Vec<char>` 那两处手写插入循环换成一次 `splice`。
+- `read_clipboard` 插在了 `copy_to_clipboard` 的文档注释和函数之间，把那句"不要走
+  clip.exe"挂到了错误的函数上 —— 各归各位。
+- `render.rs` 里 `ASCII_GLYPHS` 的注释写了个并不存在的 `RH_GLYPHS` 环境变量。
+- `browser_up` 里 `row.label == name || row.label.trim_end_matches('/') == name` 的
+  前一半永远被后一半覆盖。
+
+还查出一个真的会丢内容的洞：`sanitize` 折叠 ambiguous 字符时，`narrow` 表里没有对应
+ASCII 写法的字符是**被丢掉**的。这对 `→`/`—` 无所谓，但制表符（`tree`、`ls -l`、
+手对齐表格全是）、方块元素（进度条）都被整个删掉，缩进直接消失。现在 `narrow` 补了
+制表符与方块元素的映射（`─`→`-`、`│`→`|`、`┼`→`+`、`█`→`#`），并新增测试
+`box_drawing_in_tool_output_becomes_ascii`（变异验证：删掉这两组映射即变红）。
 
 ## 已完成：Windows 全新构建的 4 条 cargo 警告（2026-11-29）
 

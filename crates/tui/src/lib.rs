@@ -34,7 +34,7 @@ use crossterm::terminal::{
     EndSynchronizedUpdate,
 };
 use rustedharness_core::agent::Agent;
-use rustedharness_core::config::Config;
+use rustedharness_core::config::{Config, Glyphs};
 use rustedharness_core::protocol::HarnessEvent;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
@@ -81,8 +81,7 @@ pub async fn run(config: Config, cwd: PathBuf, resume: Option<String>) -> Result
     // ambiguous-width glyphs; every layout decision follows it.
     let ambiguous_wide = ambiguous_setting();
     render::set_ambiguous_wide(ambiguous_wide);
-    let ascii = config.tui.glyphs == rustedharness_core::config::Glyphs::Ascii;
-    render::set_ascii_glyphs(ascii);
+    render::set_ascii_glyphs(config.tui.glyphs == Glyphs::Ascii);
     tracing::debug!(ambiguous_wide, "terminal ambiguous-width measurement");
 
     let stop = Arc::new(AtomicBool::new(false));

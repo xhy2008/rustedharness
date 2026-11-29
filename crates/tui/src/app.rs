@@ -252,9 +252,11 @@ impl AddModelState {
 
     /// Insert a pasted block into whatever has focus on this step.
     fn paste(&mut self, text: &str) {
-        if !self.edit(|field, cursor| insert_text_at(field, cursor, text))
-            && self.step == AddModelStep::Models
-        {
+        if self.edit(|field, cursor| insert_text_at(field, cursor, text)) {
+            return;
+        }
+        // The model list has a filter instead of a text field.
+        if self.step == AddModelStep::Models {
             self.filter.push_str(text);
             self.sel = 0;
         }
@@ -722,10 +724,10 @@ impl App {
         }
         match &mut self.overlay {
             Overlay::None | Overlay::Slash { .. } => {
-                for ch in cleaned.chars() {
-                    self.input.insert(self.cursor, ch);
-                    self.cursor += 1;
-                }
+                // The composer is a `Vec<char>`; every other field is a String.
+                let chars: Vec<char> = cleaned.chars().collect();
+                self.input.splice(self.cursor..self.cursor, chars);
+                self.cursor += cleaned.chars().count();
                 self.slash_dismissed = false;
                 self.refresh_slash();
             }
@@ -733,12 +735,7 @@ impl App {
                 filter.push_str(&cleaned);
                 *sel = 0;
             }
-            Overlay::WebSearchKey { text, cursor, .. } => {
-                for ch in cleaned.chars() {
-                    text.insert(*cursor, ch);
-                    *cursor += 1;
-                }
-            }
+            Overlay::WebSearchKey { text, cursor, .. } => insert_text_at(text, cursor, &cleaned),
             Overlay::AddModel(state) => state.paste(&cleaned),
             _ => {}
         }
@@ -1473,7 +1470,7 @@ impl App {
             KeyCode::Left if matches!(self.overlay, Overlay::FileView { .. }) => {
                 // Left is "show me this file in its directory", whichever way
                 // the viewer was opened.
-                let (path, _) = self.file_view_dir();
+                let path = self.file_view_path();
                 self.back_to_browser(&path);
             }
             KeyCode::Left if matches!(self.overlay, Overlay::Settings { .. }) => {
@@ -1519,16 +1516,12 @@ impl App {
         Ok(())
     }
 
-    /// The open file's path, and the directory it sits in.
-    fn file_view_dir(&self) -> (String, String) {
+    /// The file the viewer has open, if any.
+    fn file_view_path(&self) -> String {
         if let Overlay::FileView { path, .. } = &self.overlay {
-            let dir = match path.rfind('/') {
-                Some(index) => path[..index].to_string(),
-                None => String::new(),
-            };
-            (path.clone(), dir)
+            path.clone()
         } else {
-            (String::new(), String::new())
+            String::new()
         }
     }
 
@@ -1541,7 +1534,6 @@ impl App {
         if let Overlay::FileBrowser { rel, .. } = &self.overlay {
             if !rel.is_empty() {
                 let rel = rel.clone();
-                self.overlay = Overlay::None;
                 self.browser_up(&rel);
                 return;
             }
@@ -1785,10 +1777,9 @@ impl App {
                 if let Some(item) = items.get(sel) {
                     if !prefix.is_empty() {
                         // A server id was chosen: finish the line and keep the
-                        // menu closed until the next keystroke.
-                        self.input = format!("{prefix}{}", item.value).chars().collect();
-                        self.cursor = self.input.len();
-                        self.slash_dismissed = true;
+                        // menu closed until the next keystroke, exactly as Tab
+                        // would have done it.
+                        self.complete_with(&prefix, &item.value);
                         return Ok(());
                     }
                     let cmd = item.value.clone();
@@ -1837,26 +1828,20 @@ impl App {
             }
             Overlay::FileBrowser { entries, sel, rel } => {
                 if let Some(row) = entries.get(sel).cloned() {
-                    let name = row.label;
-                    let is_dir = row.is_dir;
-                    let path = if rel.is_empty() || name == ".." {
-                        if name == ".." {
-                            match rel.rfind('/') {
-                                Some(index) => rel[..index].to_string(),
-                                None => String::new(),
-                            }
-                        } else {
-                            name.clone()
-                        }
-                    } else {
-                        format!("{rel}/{name}")
-                    };
-                    if name == ".." {
+                    if row.label == ".." {
+                        // The parent row is a place to go, not a name on disk.
                         self.browser_up(&rel);
-                    } else if is_dir {
-                        self.open_file_browser(&path);
                     } else {
-                        self.open_file(&path, op_tx, true);
+                        let path = if rel.is_empty() {
+                            row.label.clone()
+                        } else {
+                            format!("{rel}/{}", row.label)
+                        };
+                        if row.is_dir {
+                            self.open_file_browser(&path);
+                        } else {
+                            self.open_file(&path, op_tx, true);
+                        }
                     }
                 }
             }
@@ -2901,9 +2886,11 @@ impl App {
         };
         let sel = match focus {
             BrowserFocus::Parent => 0,
+            // Directories carry a trailing slash in the list; the caller passes
+            // a bare name.
             BrowserFocus::Entry(name) => entries
                 .iter()
-                .position(|row| row.label == name || row.label.trim_end_matches('/') == name)
+                .position(|row| row.label.trim_end_matches('/') == name)
                 .unwrap_or(0),
         };
         self.overlay = Overlay::FileBrowser { sel, rel, entries };
@@ -3371,9 +3358,8 @@ fn next_retry_preset(current: u32) -> u32 {
         .unwrap_or(RETRY_PRESETS[0])
 }
 
-/// Copy through the platform clipboard API instead of piping bytes into
-/// `clip.exe`, which decodes stdin with the ANSI code page and turns every
-/// non-ASCII character into mojibake on a Chinese Windows.
+/// Read the clipboard through the platform API. `None` (empty, or a non-text
+/// flavour like an image) is reported as an error the caller can toast.
 fn read_clipboard() -> std::result::Result<String, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|err| format!("clipboard unavailable: {err}"))?;
@@ -3382,6 +3368,9 @@ fn read_clipboard() -> std::result::Result<String, String> {
         .map_err(|err| format!("clipboard is empty or unreadable: {err}"))
 }
 
+/// Copy through the platform clipboard API instead of piping bytes into
+/// `clip.exe`, which decodes stdin with the ANSI code page and turns every
+/// non-ASCII character into mojibake on a Chinese Windows.
 fn copy_to_clipboard(text: &str) -> std::result::Result<(), String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|err| format!("clipboard unavailable: {err}"))?;

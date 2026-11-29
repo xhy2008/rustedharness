@@ -207,10 +207,11 @@ pub fn ambiguous_is_wide() -> bool {
 
 /// Whether decoration is drawn with ASCII only.
 ///
-/// Set from `tui.glyphs` (or `RH_GLYPHS`). Unicode is the default because it
-/// looks better; ASCII exists for terminals whose font has no box-drawing or
-/// braille glyphs, where those cells come out as tofu, as a bitmap fallback or
-/// one column wider than measured, which is what a "broken border" is.
+/// Set from `tui.glyphs` before the first frame and from the `/settings` row.
+/// Unicode is the default because it looks better; ASCII exists for terminals
+/// whose font has no box-drawing or braille glyphs, where those cells come out
+/// as tofu, as a bitmap fallback or one column wider than measured, which is
+/// what a "broken border" is.
 static ASCII_GLYPHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_ascii_glyphs(ascii: bool) {
@@ -281,6 +282,13 @@ fn narrow(c: char) -> Option<&'static str> {
         '\u{00b0}' => "deg",
         '\u{00a7}' => "S",
         '\u{00b6}' => "P",
+        // Box drawing is what `tree`, `ls -l` and every hand-aligned table are
+        // made of, and block elements are how a progress bar is drawn. Without
+        // these the fold would delete the indentation instead of flattening it.
+        '\u{2500}' | '\u{2501}' | '\u{2550}' => "-",
+        '\u{2502}' | '\u{2503}' | '\u{2551}' => "|",
+        '\u{250c}'..='\u{254b}' | '\u{2552}'..='\u{2570}' => "+",
+        '\u{2581}'..='\u{2588}' => "#",
         _ => return None,
     })
 }
@@ -297,7 +305,9 @@ fn narrow(c: char) -> Option<&'static str> {
 /// to the next tab stop, and an escape sequence is executed by the terminal:
 /// both push the rest of the row into cells the frame buffer believes are
 /// blank, which is exactly how orphaned characters survive every repaint.
-/// Expand tabs, keep newlines, drop every other control character.
+/// Expand tabs, keep newlines, drop every other control character, and fold
+/// the decoration this terminal cannot draw in one cell - either because it
+/// renders ambiguous-width glyphs double, or because the user asked for ASCII.
 pub(crate) fn sanitize(text: &str) -> Cow<'_, str> {
     let fold = ambiguous_is_wide() || ascii_glyphs();
     if !text
@@ -979,9 +989,14 @@ fn clip_line(line: Line<'static>, width: u16) -> Line<'static> {
 }
 
 fn format_cost(cost: f64) -> String {
-    // The yen sign is ambiguous width in a CJK console; spelling it out keeps
-    // the footer columns where the layout put them.
-    let unit = if ascii_glyphs() { "CNY " } else { "\u{00a5}" };
+    // The footer is drawn straight into the frame buffer, never through
+    // `sanitize`, so it has to fold its own ambiguous glyphs; `narrow` is the
+    // only table that knows how.
+    let unit = if ascii_glyphs() {
+        narrow('\u{00a5}').unwrap_or("\u{00a5}")
+    } else {
+        "\u{00a5}"
+    };
     if cost == 0.0 {
         format!("{unit}0")
     } else if cost < 0.01 {

@@ -769,6 +769,48 @@ fn ambiguous_width_content_is_folded_before_layout() {
     );
 }
 
+/// Box drawing is decoration a font may not have, so it is folded - but folded,
+/// not deleted: a `tree` listing keeps its structure as ASCII.
+#[test]
+fn box_drawing_in_tool_output_becomes_ascii() {
+    let _guard = with_ambiguous_width(true);
+    let mut app = demo_app();
+    app.entries.clear();
+    let mut tool = Entry::new(EntryKind::Tool, "read", "").with_arg("tree src");
+    tool.ok = Some(true);
+    tool.expanded = true;
+    tool.body = "src\n\u{251c}\u{2500}\u{2500} main.rs\n\u{2502}   \u{2551}\u{2550}\u{2550}\n\u{2514}\u{2500}\u{2500} lib.rs\n".into();
+    app.entries.push(tool);
+
+    dump(&mut app, 80, 20);
+    let text: String = app
+        .lines_cache
+        .borrow()
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Every junction becomes `+`: a table cell and a tree branch are the same
+    // character, so the fold cannot pick the prettier of the two.
+    assert!(
+        text.contains("+-- main.rs") && text.contains("+-- lib.rs"),
+        "the branches should read as ASCII: {text:?}"
+    );
+    assert!(
+        text.contains("|   |--"),
+        "verticals keep their shape: {text:?}"
+    );
+    assert!(
+        !text.contains('\u{2500}') && !text.contains('\u{2502}') && !text.contains('\u{2514}'),
+        "no box-drawing character may survive: {text:?}"
+    );
+}
+
 /// The mirror image: a console that draws ambiguous glyphs in a single cell
 /// needs no folding at all. Forcing ASCII there would be a pointless loss of
 /// fidelity (`->` instead of `→`), so the measured mode is what decides.
