@@ -407,6 +407,7 @@ const COMMANDS: &[(&str, &str)] = &[
         "/settings",
         "open settings (compaction model, thinking and limits)",
     ),
+    ("/mission", "show the goal this session is working towards"),
     ("/files", "browse the workspace file tree"),
     ("/view <path>", "open a file read-only"),
     ("/lsp", "language server status"),
@@ -1277,7 +1278,10 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Char('t') => {
-                    // The mission is the one panel worth a key of its own.
+                    self.toggle_all(EntryKind::Reasoning);
+                    return Ok(());
+                }
+                KeyCode::Char('m') => {
                     self.overlay = if matches!(self.overlay, Overlay::Mission) {
                         Overlay::None
                     } else {
@@ -1295,7 +1299,7 @@ impl App {
                     self.paste_from_clipboard();
                     return Ok(());
                 }
-                KeyCode::Char('m') => {
+                KeyCode::Char('y') => {
                     self.mouse_enabled = !self.mouse_enabled;
                     let mut out = std::io::stdout();
                     let _ = if self.mouse_enabled {
@@ -1304,9 +1308,9 @@ impl App {
                         execute!(out, crossterm::event::DisableMouseCapture)
                     };
                     self.notice(if self.mouse_enabled {
-                        "mouse on - wheel scrolls, drag selects linearly and copies on release (ctrl+m hands selection back to the terminal)"
+                        "mouse on - wheel scrolls, drag selects linearly and copies on release (ctrl+y hands selection back to the terminal)"
                     } else {
-                        "mouse off — terminal handles selection natively again (Ctrl+M re-enables wheel + drag-copy)"
+                        "mouse off — terminal handles selection natively again (Ctrl+Y re-enables wheel + drag-copy)"
                     });
                     return Ok(());
                 }
@@ -2092,6 +2096,14 @@ impl App {
                 self.overlay = Overlay::Settings {
                     page: SettingsPage::Root,
                     sel: 0,
+                }
+            }
+            "/mission" => {
+                let mission = self.agent.mission().snapshot();
+                if mission.goal.trim().is_empty() {
+                    self.notice("mission: no goal stated");
+                } else {
+                    self.notice(format!("mission: {} ({})", mission.goal, mission.status()));
                 }
             }
             "/procs" => self.overlay = Overlay::Processes,
@@ -3664,7 +3676,7 @@ mod tests {
         for (command, _) in COMMANDS {
             assert_ne!(*command, "/model <name>", "the picker covers this");
             assert_ne!(*command, "/clear", "/clear was removed");
-            assert_ne!(*command, "/mission", "ctrl+t shows the mission");
+            assert_ne!(*command, "/mission-panel", "ctrl+m opens the mission panel");
             assert_ne!(
                 *command, "/compact-model",
                 "the settings panel owns the compaction model"
@@ -3674,18 +3686,19 @@ mod tests {
         assert!(COMMANDS.iter().any(|(command, _)| *command == "/settings"));
     }
 
-    /// ctrl+t owns the mission panel; `/settings` opens a root menu whose
-    /// compaction submenu edits the live agent and persists the change.
+    /// ctrl+m owns the mission panel and ctrl+t folds every thinking block;
+    /// `/settings` opens a root menu whose compaction submenu edits the live
+    /// agent and persists the change.
     #[test]
-    fn ctrl_t_toggles_the_mission_and_settings_edits_compaction() {
+    fn ctrl_m_toggles_the_mission_and_settings_edits_compaction() {
         let mut app = crate::ui_tests::demo_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime = tokio::runtime::Runtime::new().unwrap();
 
-        runtime.block_on(app.handle_key(ctrl('t'), &tx)).unwrap();
+        runtime.block_on(app.handle_key(ctrl('m'), &tx)).unwrap();
         assert!(matches!(app.overlay, Overlay::Mission));
-        runtime.block_on(app.handle_key(ctrl('t'), &tx)).unwrap();
-        assert!(matches!(app.overlay, Overlay::None), "ctrl+t collapses");
+        runtime.block_on(app.handle_key(ctrl('m'), &tx)).unwrap();
+        assert!(matches!(app.overlay, Overlay::None), "ctrl+m collapses");
 
         // The root page lists notices, 429 retries, web search, then compaction
         // (plus a terminal row on Windows), so rows are found by name.
@@ -4252,10 +4265,14 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode) {
+        press_key(app, KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn press_key(app: &mut App, key: KeyEvent) {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::runtime::Runtime::new()
             .unwrap()
-            .block_on(app.handle_key(KeyEvent::new(code, KeyModifiers::NONE), &tx))
+            .block_on(app.handle_key(key, &tx))
             .unwrap();
     }
 
@@ -4301,6 +4318,68 @@ mod tests {
         app.overlay = Overlay::None;
         press(&mut app, KeyCode::Tab);
         assert_eq!(typed(&app), "hello");
+    }
+
+    /// ctrl+t is the thinking switch: one press opens every reasoning block,
+    /// the next closes them, and tool output keeps its own key (ctrl+o).
+    #[test]
+    fn ctrl_t_folds_every_thinking_block() {
+        let mut app = crate::ui_tests::demo_app();
+        app.entries.clear();
+        app.push(EntryKind::Reasoning, "", "first thought");
+        app.push(EntryKind::Reasoning, "", "second thought");
+        let mut tool = Entry::new(EntryKind::Tool, "read", "");
+        tool.body = "file text".into();
+        app.entries.push(tool);
+
+        let reasoning = |app: &App| {
+            app.entries
+                .iter()
+                .filter(|e| e.kind == EntryKind::Reasoning)
+                .all(|e| e.expanded)
+        };
+        let tool_open = |app: &App| {
+            app.entries
+                .iter()
+                .any(|e| e.kind == EntryKind::Tool && e.expanded)
+        };
+        press_key(&mut app, ctrl('t'));
+        assert!(reasoning(&app), "ctrl+t opens thinking");
+        assert!(!tool_open(&app), "ctrl+t leaves tool output to ctrl+o");
+        press_key(&mut app, ctrl('t'));
+        assert!(
+            !app.entries
+                .iter()
+                .any(|e| e.kind == EntryKind::Reasoning && e.expanded),
+            "the second press closes them"
+        );
+    }
+
+    /// ctrl+m opens the mission panel; `/mission` prints the same goal for a
+    /// terminal that cannot send ctrl+m at all.
+    #[test]
+    fn ctrl_m_and_the_mission_command_show_the_goal() {
+        let mut app = crate::ui_tests::demo_app();
+        app.agent.mission().set("ship the release".into(), false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let before = app.entries.len();
+        runtime.block_on(app.run_command("/mission", &tx)).unwrap();
+        assert_eq!(app.entries.len(), before + 1);
+        let text = &app.entries.last().unwrap().body;
+        assert!(text.contains("ship the release"), "{text}");
+        assert!(text.contains("in progress"), "{text}");
+    }
+
+    /// ctrl+y hands mouse reporting back to the terminal, and back again.
+    #[test]
+    fn ctrl_y_toggles_mouse_capture() {
+        let mut app = crate::ui_tests::demo_app();
+        let was = app.mouse_enabled;
+        press_key(&mut app, ctrl('y'));
+        assert_ne!(app.mouse_enabled, was);
+        press_key(&mut app, ctrl('y'));
+        assert_eq!(app.mouse_enabled, was);
     }
 
     /// `/view` opens a file with no list behind it, so Esc closes the viewer.
