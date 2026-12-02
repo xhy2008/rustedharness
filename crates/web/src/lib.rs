@@ -570,7 +570,7 @@ async fn get_session(
         Ok(loaded) => Json(json!({
             "meta": loaded.meta,
             "messages": loaded.messages,
-            "todos": loaded.todos,
+            "mission": loaded.mission,
             "compactions": loaded.compactions,
             "truncated_tail": loaded.truncated_tail,
         }))

@@ -344,7 +344,7 @@ pub struct AgentConfig {
     pub compact_thinking: ThinkingLevel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    /// Max todo chase injections per stall event.
+    /// Max mission chase injections per stall event.
     pub chase_limit: u32,
     /// Output token cap when a model does not declare `maxTokens`.
     pub max_output_tokens: u32,

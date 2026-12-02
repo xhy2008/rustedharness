@@ -36,8 +36,8 @@ protocol.
    (MCP tools are included dynamically).
 4. Append tool results and repeat until the model stops, the turn limit is
    reached, compaction requires a summary, or cancellation fires.
-5. Optionally chase incomplete todos, then persist every message as a JSONL
-   session record.
+5. Optionally chase an unfinished mission, then persist every message as a
+   JSONL session record.
 
 Rate-limited (429) requests retry at a fixed three-second interval
 (`RATE_LIMIT_RETRY_INTERVAL`) for up to `agent.rateLimitRetries` attempts;
@@ -312,7 +312,7 @@ it by rewriting the file in place (temp file + rename, so a crash cannot leave
 half a session behind) up to and including the chosen `message` entry with
 `role: "user"`, then re-deriving `last_id` and `message_ids` from what is left,
 so the next entry chains onto the retained turn. The agent then reloads the file
-and replaces its messages, usage and todos from it: the file is the transcript of
+and replaces its messages, usage and mission from it: the file is the transcript of
 record, which keeps memory and disk in step. Unlike pi's `/tree` there is no
 branch — the discarded turns are gone, and the flow asks for a second
 confirmation before deleting anything.
@@ -334,6 +334,13 @@ node kinds and references from identifier leaves, so comments, strings, and
 keywords are not mistaken for symbols. L0 is used while a server warms up or
 when none is installed. `lsp_tool.rs` exposes both through a single `lsp` tool
 and labels L0 answers as name-based.
+
+`LspHub::diagnostics_for` answers with three states, not an `Option<String>`:
+`Unavailable` (LSP disabled, or nothing installed for that language), `Clean`,
+and `Errors`. `append_diagnostics` prints nothing at all for `Unavailable` -
+a "no diagnostics" line without a server behind it reads as "this file was
+checked and is fine", which is exactly the false report a write result must not
+make. `Clean` keeps that line because a server really did look.
 
 A server binary is found through `which` (PATH with `PATHEXT` on Windows) or
 the per-language/id `lsp.servers` override before the cache is consulted.
@@ -413,11 +420,33 @@ Foreground runs can also publish throttled, byte-bounded screen tails as
 authoritative. Background processes are addressable by pid through `await`;
 their process groups are killed on timeout.
 
+The pty's input side is shared state (`PtyWriter`) because two writers need it:
+the reader thread answering ConPTY's cursor-position query, and `await.input`,
+which types a tool's bytes into a live process. Nothing parses key names - the
+bytes go into the terminal exactly as a keyboard would send them, so `\r` is
+Enter, `\u{1b}` is Esc and an arrow key is its escape sequence. A finished
+process refuses input (`E_PROCESS_EXITED`) rather than swallowing it, and the
+write happens on the tool's task, which is bounded by the pty buffer (64 KB);
+keys are far smaller than that, and a process that stopped reading can always
+be killed.
+
+### Mission
+
+`mission` is the whole of the chase state: a goal in one sentence and whether it
+is reached. It replaced a task list because a list cost the model a schema to
+fill in and every step to keep accurate, while the chase only ever needed to
+know whether the goal was met. `MissionStore::chase_message` returns a user-role
+reminder while a goal is stated and not done; the agent injects it at most
+`agent.chaseLimit` times per stall, then stops with `stop_reason:
+"mission_incomplete"`. It is persisted as a `custom` entry
+(`rustedharness.mission`) so a resumed session keeps nagging about the same goal.
+
+
 ## Frontends
 
 All frontends translate their input into `HarnessCommand` and render
 `HarnessEvent`. The CLI streams human-readable cards or JSONL. The TUI renders
-a scrollback, input editor, todo/LSP/process panels, and a consent modal. The
+a scrollback, input editor, mission/LSP/process panels, and a consent modal. The
 web crate keeps one `Agent` per WebSocket connection; each connection gets a
 snapshot on attach and the session is shut down on disconnect. The GUI starts
 the same web server on an ephemeral loopback port and opens a Tauri window at

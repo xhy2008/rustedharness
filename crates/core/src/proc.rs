@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -185,8 +185,14 @@ struct ProcEntry {
     changed_at: Arc<Mutex<Instant>>,
     finished_at: Arc<Mutex<Option<Instant>>>,
     killer: Mutex<Option<Box<dyn ChildKiller + Send + Sync>>>,
+    writer: PtyWriter,
     _master: Mutex<Option<Box<dyn MasterPty + Send>>>,
 }
+
+/// The pty's input side. Shared because two writers need it: the code
+/// answering ConPTY's cursor query, and a tool typing into an interactive
+/// program.
+type PtyWriter = Arc<Mutex<Option<Box<dyn std::io::Write + Send>>>>;
 
 impl ProcEntry {
     fn touch(&self) {
@@ -333,19 +339,59 @@ impl ProcRegistry {
             .await
     }
 
-    pub async fn await_process(&self, pid: u32, timeout_ms: Option<u64>) -> Result<ProcessOutcome> {
+    fn entry(&self, pid: u32) -> Result<Arc<ProcEntry>> {
         let entry = {
             let entries = self.entries.lock().unwrap();
             entries.get(&pid).cloned()
         };
-        let Some(entry) = entry else {
-            let live = self.live_pids();
-            return Err(HarnessError::tool_details(
+        match entry {
+            Some(entry) => Ok(entry),
+            None => Err(HarnessError::tool_details(
                 "E_UNKNOWN_PID",
                 format!("no process registered for pid {pid}"),
-                serde_json::json!({ "live_pids": live }),
+                serde_json::json!({ "live_pids": self.live_pids() }),
+            )),
+        }
+    }
+
+    /// Type `bytes` into a live process's terminal, exactly as a keyboard
+    /// would: nothing is interpreted here, so `\r` is Enter, `\u{1b}` is Esc
+    /// and `\u{3}` is Ctrl-C.
+    ///
+    /// Writes are small and the pty buffer is large, so this is bounded by the
+    /// kernel rather than by the child; a process that stopped reading can
+    /// still block it once the buffer is full.
+    pub fn send(&self, pid: u32, bytes: &[u8]) -> Result<()> {
+        let entry = self.entry(pid)?;
+        if !entry.is_running() {
+            return Err(HarnessError::tool(
+                "E_PROCESS_EXITED",
+                format!(
+                    "pid {pid} is {}; input was not sent",
+                    entry.status.lock().unwrap().as_str()
+                ),
+            ));
+        }
+        let mut guard = entry.writer.lock().unwrap();
+        let Some(writer) = guard.as_mut() else {
+            return Err(HarnessError::tool(
+                "E_PTY_CLOSED",
+                format!("pid {pid} has no terminal input"),
             ));
         };
+        writer.write_all(bytes).map_err(|err| {
+            HarnessError::tool("E_PTY", format!("cannot write to pid {pid}: {err}"))
+        })?;
+        writer
+            .flush()
+            .map_err(|err| HarnessError::tool("E_PTY", format!("cannot flush pid {pid}: {err}")))?;
+        drop(guard);
+        entry.touch();
+        Ok(())
+    }
+
+    pub async fn await_process(&self, pid: u32, timeout_ms: Option<u64>) -> Result<ProcessOutcome> {
+        let entry = self.entry(pid)?;
         let timeout = Duration::from_millis(timeout_ms.unwrap_or(30_000));
         self.wait_entry(&entry, timeout, None, false, None).await
     }
@@ -500,7 +546,12 @@ impl ProcRegistry {
         // cursor-position query on the output pipe and blocks all child
         // output until something answers on the input pipe. Without a
         // writer the shell never produces output at all.
-        let writer = pair.master.take_writer().ok();
+        // The writer is shared: the reader thread answers ConPTY's cursor
+        // query on it, and `send` types into the same pty from a tool call.
+        let writer: PtyWriter =
+            Arc::new(Mutex::new(pair.master.take_writer().ok().map(|writer| {
+                Box::new(writer) as Box<dyn std::io::Write + Send>
+            })));
         let master: Box<dyn MasterPty + Send> = pair.master;
 
         if let Some(mut reader) = reader {
@@ -508,8 +559,8 @@ impl ProcRegistry {
             let raw = raw.clone();
             let changed_at = changed_at.clone();
             let pty_rows = self.config.pty_rows;
+            let typed = writer.clone();
             std::thread::spawn(move || {
-                let mut writer = writer;
                 let mut buf = [0u8; 8192];
                 let mut carry = [0u8; 3];
                 loop {
@@ -528,8 +579,8 @@ impl ProcRegistry {
                             if let Ok(mut t) = changed_at.lock() {
                                 *t = Instant::now();
                             }
-                            if let Some(writer) = writer.as_mut() {
-                                if saw_terminal_query(&mut carry, &buf[..n]) {
+                            if saw_terminal_query(&mut carry, &buf[..n]) {
+                                if let Some(writer) = typed.lock().unwrap().as_mut() {
                                     answer_terminal_query(writer, pty_rows);
                                 }
                             }
@@ -550,6 +601,7 @@ impl ProcRegistry {
             changed_at,
             finished_at: finished_at.clone(),
             killer: Mutex::new(Some(killer)),
+            writer,
             _master: Mutex::new(Some(master)),
         });
         self.entries.lock().unwrap().insert(pid, entry.clone());
@@ -630,16 +682,7 @@ impl ProcRegistry {
     }
 
     pub fn kill(&self, pid: u32) -> Result<()> {
-        let entry = {
-            let entries = self.entries.lock().unwrap();
-            entries.get(&pid).cloned()
-        };
-        let Some(entry) = entry else {
-            return Err(HarnessError::tool(
-                "E_UNKNOWN_PID",
-                format!("no process registered for pid {pid}"),
-            ));
-        };
+        let entry = self.entry(pid)?;
         *entry.status.lock().unwrap() = ProcStatus::Killed;
         self.terminate(&entry, false);
         Ok(())
@@ -908,6 +951,56 @@ mod tests {
         assert_eq!(done.status, "exited");
         assert_eq!(done.exit_code, Some(0));
         assert!(done.output.contains("finished"));
+    }
+
+    /// Typing into a live pty reaches the program, byte for byte: a raw-mode
+    /// reader gets the ESC that a canonical terminal would have swallowed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn typing_reaches_a_raw_mode_reader() {
+        let spec = ShellSpec::detect("default");
+        let reg = ProcRegistry::new(
+            spec,
+            ShellConfig::default(),
+            std::env::current_dir().unwrap(),
+            None,
+        );
+        // `tty.setraw` turns off the line discipline, so the byte arrives at
+        // once instead of waiting for Enter - which is what makes ESC, an
+        // arrow key or Ctrl-C testable at all.
+        let handle = reg
+            .spawn_background(
+                "python3 -c 'import sys,tty; tty.setraw(0); b=sys.stdin.buffer.read(1); print(\"key\", b.hex())'",
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(reg.live_pids(), vec![handle.pid], "the reader is up");
+        reg.send(handle.pid, b"\x1b").expect("ESC is accepted");
+        let done = reg.await_process(handle.pid, Some(5_000)).await.unwrap();
+        assert_eq!(done.exit_code, Some(0), "output: {:?}", done.output);
+        assert!(
+            done.output.contains("key 1b"),
+            "ESC did not reach the program: {:?}",
+            done.output
+        );
+    }
+
+    /// An exited process takes no input, and says so instead of pretending.
+    #[tokio::test]
+    async fn typing_into_a_finished_process_is_an_error() {
+        let spec = ShellSpec::detect("default");
+        let reg = ProcRegistry::new(
+            spec,
+            ShellConfig::default(),
+            std::env::current_dir().unwrap(),
+            None,
+        );
+        let handle = reg.spawn_background("true").unwrap();
+        let _ = reg.await_process(handle.pid, Some(5_000)).await.unwrap();
+        let err = reg.send(handle.pid, b"x").unwrap_err();
+        assert_eq!(err.code(), "E_PROCESS_EXITED");
+        let err = reg.send(9_999_999, b"x").unwrap_err();
+        assert_eq!(err.code(), "E_UNKNOWN_PID");
     }
 
     #[tokio::test]

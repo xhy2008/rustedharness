@@ -388,21 +388,16 @@ try {
     flex: none; padding: 0 16px calc(10px + env(safe-area-inset-bottom, 0px));
     background: var(--bg);
   }
-  .todo-card { margin-bottom: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
-  .todo-head { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 11px; border-bottom: 1px solid transparent; background: var(--panel-2); color: var(--sub); font-size: 11.5px; font-weight: 600; text-align: left; }
-  .todo-card:not(.closed) .todo-head { border-bottom-color: var(--line); }
-  .todo-head > .icon { width: 14px; height: 14px; color: var(--brand); }
-  .todo-head .chev { width: 14px; height: 14px; margin-left: auto; color: var(--faint); transition: transform .2s; }
-  .todo-card.closed .todo-head .chev { transform: rotate(-90deg); }
-  .todo-list { display: flex; flex-direction: column; gap: 3px; padding: 6px 11px 8px; max-height: 150px; overflow: auto; }
-  .todo-card.closed .todo-list { display: none; }
-  .titem { display: flex; align-items: flex-start; gap: 7px; color: var(--sub); font-size: 11.5px; line-height: 1.5; }
-  .titem .icon { width: 13px; height: 13px; flex: none; margin-top: 1px; color: var(--faint); }
-  .titem.done { color: var(--faint); text-decoration: line-through; }
-  .titem.done .icon { color: var(--ok); }
-  .titem.now { color: var(--text); }
-  .titem.now .icon { color: var(--run); }
-  .titem .tlabel { margin-left: auto; padding-left: 8px; flex: none; color: var(--faint); font-size: 9.5px; text-decoration: none; }
+  .mission-card { margin-bottom: 8px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--card); box-shadow: 0 2px 10px rgba(0, 0, 0, .06); }
+  .mission-head { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px 11px; border-bottom: 1px solid transparent; background: var(--panel-2); color: var(--sub); font-size: 11.5px; font-weight: 600; text-align: left; }
+  .mission-card:not(.closed) .mission-head { border-bottom-color: var(--line); }
+  .mission-head > .icon { width: 14px; height: 14px; flex: none; color: var(--brand); }
+  .mission-goal { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mission-card.done .mission-goal { color: var(--faint); text-decoration: line-through; }
+  .mission-head .chev { width: 14px; height: 14px; flex: none; color: var(--faint); transition: transform .2s; }
+  .mission-card.closed .mission-head .chev { transform: rotate(-90deg); }
+  .mission-body { padding: 7px 11px 9px; color: var(--sub); font-size: 11.5px; line-height: 1.5; white-space: pre-wrap; }
+  .mission-card.closed .mission-body { display: none; }
 
   .composer { border: 1px solid var(--line); border-radius: 12px; background: var(--card); box-shadow: 0 5px 22px rgba(0, 0, 0, .10); transition: border-color .15s, box-shadow .15s; }
   .composer:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(255, 102, 0, .11); }
@@ -818,7 +813,7 @@ try {
     .stats { gap: 4px 10px; padding: 5px 9px 6px; }
     .stat-session { display: none !important; }
     .ctxbar { width: 44px; }
-    .todo-list { max-height: 128px; }
+    .mission-body { max-height: 128px; overflow: auto; }
     .empty { justify-content: flex-start; padding: 30px 8px 18px; }
     .empty h1 { font-size: 20px; }
     .empty-chips { grid-template-columns: 1fr; width: 100%; max-width: 420px; }
@@ -887,7 +882,7 @@ try {
   <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2z"/></symbol>
   <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.7L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></symbol>
-  <symbol id="i-todo" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
+  <symbol id="i-mission" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></symbol>
   <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.5-2.5z"/></symbol>
   <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></symbol>
@@ -990,14 +985,14 @@ try {
         <div class="feed-inner" id="feedInner"></div>
       </section>
       <div class="dock">
-        <section class="todo-card closed" id="todoCard" hidden>
-          <button class="todo-head" id="todoHead" type="button" aria-expanded="false">
-            <svg class="icon" aria-hidden="true"><use href="#i-todo"></use></svg>
-            <span>任务</span>
-            <span class="tstat idle" id="todoCount">0/0</span>
+        <section class="mission-card closed" id="missionCard" hidden>
+          <button class="mission-head" id="missionHead" type="button" aria-expanded="false">
+            <svg class="icon" aria-hidden="true"><use href="#i-mission"></use></svg>
+            <span class="mission-goal" id="missionGoal"></span>
+            <span class="tstat idle" id="missionState">进行中</span>
             <svg class="icon chev" aria-hidden="true"><use href="#i-chevron-down"></use></svg>
           </button>
-          <div class="todo-list" id="todoList"></div>
+          <div class="mission-body" id="missionBody"></div>
         </section>
         <section class="composer" aria-label="消息输入">
           <textarea id="input" rows="1" placeholder="给智能体派任务。Enter 发送，Shift+Enter 换行。"></textarea>
@@ -1365,7 +1360,7 @@ try {
     queue: [],
     consentId: null,
     manualClose: false,
-    todos: [],
+    mission: { goal: '', done: false },
     lsp: new Map(),
     processes: new Map(),
     contextTokens: 0,
@@ -1404,7 +1399,7 @@ try {
     treeTimer: 0,
     sessions: [],
     sideTab: 'files',
-    todoClosed: false,
+    missionClosed: false,
     leftWidth: 264,
     rightWidth: 396,
     leftCollapsed: false,
@@ -2032,7 +2027,7 @@ try {
     state.leftCollapsed = storeGet('rh_left_collapsed', '0') === '1';
     state.rightCollapsed = storeGet('rh_right_collapsed', '0') === '1';
     state.sideTab = storeGet('rh_side_tab', 'files') === 'sessions' ? 'sessions' : 'files';
-    state.todoClosed = storeGet('rh_todo_closed', '0') === '1';
+    state.missionClosed = storeGet('rh_mission_closed', '0') === '1';
     $('leftPanel').style.width = state.leftWidth + 'px';
     $('rightPanel').style.width = state.rightWidth + 'px';
     document.body.classList.toggle('left-collapsed', state.leftCollapsed);
@@ -3255,7 +3250,7 @@ try {
     if (/read|cat|view|open/.test(value)) return 'file';
     if (/search|grep|glob|find|web/.test(value)) return 'search';
     if (/lsp|symbol|diagnostic|hover|definition|reference|rename|completion/.test(value)) return 'code';
-    if (/todo/.test(value)) return 'todo';
+    if (/mission/.test(value)) return 'mission';
     if (/mcp/.test(value)) return 'wrench';
     return 'wrench';
   }
@@ -3526,40 +3521,35 @@ try {
     if (isConnected()) sendCommand({ type: 'describe_lsp' });
   }
 
-  function renderTodos() {
-    const todos = Array.isArray(state.todos) ? state.todos : [];
-    const card = $('todoCard');
-    if (!todos.length) {
+  /// The mission is one goal and whether it is reached; the agent states the
+  /// goal before it starts and marks it done when it is finished.
+  function renderMission() {
+    const goal = String((state.mission && state.mission.goal) || '').trim();
+    const card = $('missionCard');
+    if (!goal) {
       card.hidden = true;
-      $('todoList').replaceChildren();
-      $('todoCount').textContent = '0/0';
+      $('missionGoal').textContent = '';
+      $('missionBody').textContent = '';
       return;
     }
+    const done = !!(state.mission && state.mission.done);
     card.hidden = false;
-    const completed = todos.filter((item) => item.status === 'completed').length;
-    const count = $('todoCount');
-    count.textContent = completed + '/' + todos.length;
-    count.className = 'tstat ' + (completed === todos.length ? 'ok' : 'run');
-    const list = $('todoList');
-    list.replaceChildren();
-    for (const item of todos) {
-      const status = item.status || 'pending';
-      const row = el('div', 'titem ' + (status === 'completed' ? 'done' : status === 'in_progress' ? 'now' : 'pending'));
-      row.append(icon(status === 'completed' ? 'check-circle' : status === 'in_progress' ? 'activity' : 'circle'));
-      row.append(el('span', null, item.content || ''));
-      row.append(el('span', 'tlabel',
-        status === 'completed' ? '已完成' : status === 'in_progress' ? '进行中' : '待处理'));
-      row.title = 'id: ' + (item.id || '—');
-      list.append(row);
-    }
-    card.classList.toggle('closed', state.todoClosed);
-    $('todoHead').setAttribute('aria-expanded', String(!state.todoClosed));
+    card.classList.toggle('done', done);
+    const text = $('missionGoal');
+    text.textContent = goal;
+    text.title = goal;
+    const chip = $('missionState');
+    chip.textContent = done ? '已完成' : '进行中';
+    chip.className = 'tstat ' + (done ? 'ok' : 'run');
+    $('missionBody').textContent = goal;
+    card.classList.toggle('closed', state.missionClosed);
+    $('missionHead').setAttribute('aria-expanded', String(!state.missionClosed));
   }
 
-  function toggleTodo() {
-    state.todoClosed = !state.todoClosed;
-    storeSet('rh_todo_closed', state.todoClosed ? '1' : '0');
-    renderTodos();
+  function toggleMission() {
+    state.missionClosed = !state.missionClosed;
+    storeSet('rh_mission_closed', state.missionClosed ? '1' : '0');
+    renderMission();
   }
 
   /* ---------------- side tabs / sessions ---------------- */
@@ -4427,7 +4417,7 @@ try {
     state.settings.pending = false;
     state.queue = [];
     state.models.catalog = [];
-    state.todos = [];
+    state.mission = { goal: '', done: false };
     state.lsp.clear();
     state.processes.clear();
     settleStreaming();
@@ -4437,7 +4427,7 @@ try {
     state.terminal.rows = 0;
     disposeTerminal();
     $('termInfo').textContent = '终端未启动';
-    renderTodos();
+    renderMission();
     renderActivity();
     clearViewer();
     updateSessionUI();
@@ -4528,11 +4518,11 @@ try {
     } finally {
       state.feed.batch = false;
     }
-    state.todos = Array.isArray(snapshot.todos) ? snapshot.todos : [];
+    state.mission = snapshot.mission || { goal: '', done: false };
     updateSessionUI();
     updateModelChips();
     updateStats();
-    renderTodos();
+    renderMission();
     renderActivity();
     // Emptiness is about rendered items: a snapshot can carry messages this
     // UI skips (system prompts, empty content) and still have nothing to show.
@@ -4618,9 +4608,9 @@ try {
       case 'tool_result':
         attachToolResult(event.id, event.name, event.ok, event.content);
         break;
-      case 'todo_updated':
-        state.todos = Array.isArray(event.items) ? event.items : [];
-        renderTodos();
+      case 'mission_updated':
+        state.mission = { goal: event.goal || '', done: !!event.done };
+        renderMission();
         break;
       case 'lsp_servers':
         for (const server of (Array.isArray(event.servers) ? event.servers : [])) {
@@ -4751,7 +4741,7 @@ try {
         addCompactionCard(event);
         break;
       case 'chase':
-        addNote('待办追问 ' + event.attempt + '：仍有 ' + event.pending.length + ' 项未完成', 'warn');
+        addNote('目标追问 ' + event.attempt + '：' + String(event.goal || '').trim(), 'warn');
         break;
       case 'notice':
         handleNotice(event);
@@ -5003,7 +4993,7 @@ try {
       if (state.activeFile) openFile(state.activeFile, { keepTab: true });
     });
     $('copyFileBtn').addEventListener('click', copyCurrentFile);
-    $('todoHead').addEventListener('click', toggleTodo);
+    $('missionHead').addEventListener('click', toggleMission);
     $('sendBtn').addEventListener('click', () => {
       if (state.busy) sendCommand({ type: 'cancel' });
       else sendMessage();
@@ -5088,7 +5078,7 @@ try {
     updateSessionUI();
     updateStats();
     updateModelChips();
-    renderTodos();
+    renderMission();
     renderActivity();
     updateComposer();
     resizeInput();

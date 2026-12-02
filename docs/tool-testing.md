@@ -231,20 +231,28 @@ URL 上的 `offset`/`limit`/`raw`/`max_bytes` 现在直接报错而不是静默�
 | 超大输出 | 溢写 | `too large to return` + 文件存在 > 130 KiB | 截断丢掉头部 |
 | `await pid` | 完成 | `status: exited` + 输出 | 拿不到退出码 |
 | `await` 超时 | — | `status: running`，进程仍活着 | 杀进程或阻塞 |
+| `await input` | 原始模式读一个字节 | `sent_bytes: 1` + `key 1b`（ESC 直达） | 行规程把 ESC 吞掉 |
 | `await` 未知 pid | — | `E_UNKNOWN_PID` + `live_pids` | panic |
 
 `await` 必须与 `bash` 在**同一个回合**：后台进程属于启动它的那个进程，`run` 一退出就
 被清理。桩的 `"$pid"` 替换就是为这个准备的。
 
-### 5.7 `todo`（5）
+`input` 是**原样写进 pty 的字节**，不解析按键名：`\r` 是回车、`\u001b` 是 ESC、
+`\u0003` 是 Ctrl-C，方向键是 `\u001b[A`，粘贴是 `\u001b[200~…\u001b[201~`（JSON 的转义
+就是键盘）。用例用 `tty.setraw` 关掉行规程，否则 ESC 会停在终端的行缓冲里、
+根本到不了程序——这也是"发了按键却像没反应"最常见的原因。写完会等 150 ms 再快照，
+否则截到的是按键之前的屏幕。
+
+### 5.7 `mission`（4）
+
+只有两件事：一条目标、以及它有没有达成。
 
 | 用法 | 用例 | 好 | 坏 |
 | --- | --- | --- | --- |
-| `items` | 整表替换 | 两条，`pending=1` | 累加而不是替换 |
-| 省略 `items` | 查询 | 返回当前列表 | 清空 |
-| `merge=true` 更新 | 按 id 改 | 内容变 | 新增一条重复的 |
-| `merge=true` 插入 | 新 id | 出现新条目 | 丢掉 |
-| 空 `content` | — | `E_INVALID_ARGUMENT` | 建一条空任务 |
+| `goal`+`done=false` | 声明目标 | `status: in progress` | 直接标成完成 |
+| `goal`+`done=true` | 达成 | `status: done` | 仍然在催办 |
+| 空 `goal` | — | `E_INVALID_ARGUMENT` | 存下一条空目标 |
+| 缺 `done` | — | `E_INVALID_ARGUMENT` | 默认 false 混过去 |
 
 ### 5.8 `lsp`（16）
 
@@ -257,7 +265,8 @@ URL 上的 `offset`/`limit`/`raw`/`max_bytes` 现在直接报错而不是静默�
 | `definition` / `type_definition` / `implementation` / `references` | 各一条 | 返回位置（name-based） | 抛错 |
 | `workspace_symbols`+`symbol` | — | 命中 `helper` | 忽略查询 |
 | `call_hierarchy` | — | name-based 结果 | panic |
-| `diagnostics` | — | `no diagnostics` | 把错误当诊断 |
+| `diagnostics` | 无服务器时走名字索引 | 说明名字索引结果 | 伪造一份 `no diagnostics` |
+| 写文件后的诊断段 | `lsp.enabled=false` | **完全不出现**（连标题都没有） | 没有服务器却写"no diagnostics" |
 | `rename` 预览 | — | `preview`，文件不变 | 直接写盘 |
 | `rename apply=true` | 无服务器 | 仍不改写 | 半套用 workspace edit |
 | 缺 `path` / 缺 `line` / 缺 `symbol` | 各一条 | `E_INVALID_ARGUMENT` | 默认值走错分支 |
@@ -288,7 +297,7 @@ URL 上的 `offset`/`limit`/`raw`/`max_bytes` 现在直接报错而不是静默�
 
 | code | 出现处 | 自动化 |
 | --- | --- | --- |
-| `E_INVALID_ARGUMENT` | 参数缺失/形状错、空 pattern、空 command、空 todo、空 query | 是 |
+| `E_INVALID_ARGUMENT` | 参数缺失/形状错、空 pattern、空 command、空 goal、空 query | 是 |
 | `E_UNKNOWN_TOOL` | 注册表没有这个名字 | 是 |
 | `E_TOOL_DENIED` | `denyTools` | 是 |
 | `E_PATH_ESCAPE` | 解析后在工作区外 | 是 |
@@ -334,7 +343,7 @@ URL 上的 `offset`/`limit`/`raw`/`max_bytes` 现在直接报错而不是静默�
 | 真实 provider 的图片支持差异 | 桩不校验图片 | 用真 key 读一张图，确认模型描述得出内容 |
 | MCP 工具（`mcp__server__tool`） | 需要外部 MCP 服务 | 起一个 `mcp.json` 后手动跑 `call` |
 | Windows 上的 `powershell` 工具名 | 工具名随 shell 变化 | 在 Windows 跑同一套，用例里的 `bash` 换成 `powershell` |
-| chase 注入（回合结束仍有待办） | 需要多回合 | 手动：`todo` 留 pending，看下一回合前的 chase 提示 |
+| chase 注入（回合结束目标未达成） | 需要多回合 | 单测 `an_unfinished_mission_is_chased_until_it_is_done`；手动：`mission` 声明目标后直接停，看下一回合前的提醒 |
 | 压缩（达到阈值后摘要） | 需要真实长上下文 | 手动，或专门的 `compaction` 测试 |
 
 ## 9. 用真模型跑一遍（llama.cpp）
@@ -377,7 +386,7 @@ MiniCPM5-2B（Q8_0，P104）：**12/14 通过，约 86 秒**，两条 `patch` �
 | 锚点删一段 | ok：`lines: []` 一次成功 |
 
 也就是说：**删除会了，范围合并勉强，最基础的"改一行"仍不稳**。`glob` / `read` /
-`grep` / `write` / `bash` / `todo` / `lsp` 全部一次成功。
+`grep` / `write` / `bash` / `mission` / `lsp` 全部一次成功。
 
 这一节的数字随模型和描述变化，改 schema 或描述后必须重跑。
 
@@ -454,7 +463,7 @@ MiniCPM5-2B（Q8_0，P104）：**12/14 通过，约 86 秒**，两条 `patch` �
 | `patch` 先写盘再校验 | patch · 多文件里一个越界则全都不写 |
 | `write` 默认覆盖 | write · 已存在时追加 |
 | `bash` 不净化 ANSI | bash · ANSI 颜色 |
-| `todo` 忽略 `merge` | todo · merge 按 id 更新 |
+| `mission` 忽略 `done` | mission · 完成后状态变 done |
 | 溢写阈值改成无限 | bash · 超大输出 |
 
 新增用例时照这个思路写：**先说清楚哪个真实缺陷会让它红**。
@@ -566,8 +575,11 @@ DeepSeek-V4.1-Flash 三次 429 未跑成；MiniCPM5-2B 全套 **14/14**；`tool-
 `grep` 953 vs 1107、`write` 425 vs 430、`glob` 298 vs `find` 667、`bash` 600 vs 543；
 `read` 999 vs 684、`patch` 1498 vs pi edit 1179（差的全是描述，schema 反而更小）。
 
+（`todo`→`mission` 与 `await.input` 之后：`mission` 定义 520 字符、`await` 660 字符，
+取代原来的 `todo` 640 + `await` 357，净多约 180 字符；token 数没有重测，不编。）
+
 按这个账，**剩下的唯一大杠杆是工具数量**，而每个工具都能说清为什么在：`lsp` 是精确符号/
-诊断（没有服务器时退化成名字索引，仍然有用）、`todo` 驱动回合结束的 chase 提醒、
+诊断（没有服务器时退化成名字索引，仍然有用）、`mission` 驱动回合结束的 chase 提醒、
 `web_search` 是唯一的上网入口、`await` 是后台进程的收尾。想再少，就是删能力，不是删字数。
 用户已经可以用 `denyTools` 让某个工具**完全不进请求**——这是最省的一条路，`definitions()`
 会按 deny 过滤。

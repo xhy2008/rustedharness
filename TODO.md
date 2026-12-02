@@ -1,5 +1,42 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：todo → mission、await 能敲键盘、没装 LSP 就不报诊断（2026-11-29）
+
+三件事，都是"少一层假装"：
+
+1. **`todo` 换成 `mission`**。任务清单的代价是：模型每次都要填一份 schema、还要把每一步
+   的状态保持准确；而催办真正需要的只有两件事——目标是什么、达成没有。现在
+   `mission(goal, done)`，两个字段都必填，一条目标一句话。`done=true` 就不再催；目标存在
+   且没完成时，模型停下就会收到一条 user 消息把目标递回去（`chaseLimit` 次上限不变，
+   到顶仍是 `stop_reason: mission_incomplete`）。`TodoStore`/`TodoItem`/`TodoStatus`/
+   `auto_id`/merge/id 全部删掉，会话里改存一条 `rustedharness.mission` 自定义项。
+   事件 `TodoUpdated{items}` → `MissionUpdated{goal, done}`，`Chase{attempt, pending}` →
+   `Chase{attempt, goal}`；TUI 的 `ctrl+t` 面板、web 的卡片、CLI 的输出一起换。
+   **为什么不留兼容**：旧会话里的 `todo` 清单没有对应概念，迁移一层只会留下两套状态。
+   工具定义 640 → 520 字符。
+2. **`await` 能往 pty 里敲键盘**。新增 `input`：字节**原样**写进目标进程的终端，不解析
+   "按键名"——JSON 的转义就是键盘，`\r` 回车、`\u001b` ESC、`\u0003` Ctrl-C、
+   `\u001b[A` 上箭头、`\u001b[200~…\u001b[201~` 粘贴。pty 的写端原来是 reader 线程
+   独占的（ConPTY 的 `ESC[6n` 要靠它回），现在变成共享的 `PtyWriter`：两个写者、一个
+   `Mutex`。进程已经退出时明确报 `E_PROCESS_EXITED` 而不是把字节吞掉；写完等 150 ms
+   再快照，否则 `await(timeout_ms=0)` 截到的是敲键之前的屏幕。**真机验证**：`tty.setraw`
+   关掉行规程的程序收到了 `1b`——这也解释了"发了 ESC 像没反应"：行规程会把它留在缓冲里。
+3. **没装 LSP 时工具结果里不再有诊断段**（连标题都没有）。`diagnostics_for` 原来返回
+   `Option<String>`，把"没有服务器"和"服务器说没问题"混成一个 `None`，于是写文件的结果里
+   永远挂一段 `--- Diagnostics ---\nno diagnostics`——那是在替一个没跑过的检查打包票。
+   现在三态：`Unavailable` / `Clean` / `Errors`，`Unavailable` 什么都不写。
+
+测试（core 235 → 240，tui 58）：`an_unfinished_mission_is_chased_until_it_is_done`
+（脚本化后端：定目标 → 只说话 → 被追 1 次 → 标完成 → 正常结束；断言第 3 次请求前有一条
+带目标的 user 消息）、`typing_reaches_a_raw_mode_reader`（ESC 直达，`key 1b`）、
+`typing_into_a_finished_process_is_an_error`（`E_PROCESS_EXITED` / `E_UNKNOWN_PID`）、
+`await_types_into_a_background_terminal`（走工具层，`sent_bytes: 1`）、
+`a_write_without_a_language_server_reports_no_diagnostics`、
+`the_mission_and_await_schemas_say_what_they_take`（两个字段都必填、`\r`/`u001b` 写在字段说明里）。
+**变异验证**：让 `chase_message` 永远返回 None、让 `Unavailable` 也写标题、让 `send` 直接
+返回 Ok——三条各自变红，已还原。脚本：`tool-test.py` 112/112（mission 4 例 + await input 1 例）、
+`web-ui-test.py` 116/116（目标卡片 + done + 清空）、`live-tool-test.py` 的 todo 例换成 mission。
+
 ## 已完成：TUI 六个问题（粘贴、/view 的 Esc、/files 光标、Tab 补全、设置提示、字体缺失）（2026-11-29）
 
 用户在一台缺中文字体的 Windows 机器上试用后报的，逐条：

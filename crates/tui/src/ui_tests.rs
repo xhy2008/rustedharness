@@ -75,7 +75,7 @@ pub(crate) fn demo_app_with(scratch: &std::path::Path, workspace: &std::path::Pa
     app.cost_usd = Some(0.0431);
     app.agent_model = "claude-sonnet-4.5".into();
     app.compact_model = "claude-haiku-4.5".into();
-    app.todo = Vec::new();
+    app.mission = Default::default();
     app.entries.clear();
     app.lsp = vec![
         rustedharness_core::lsp::ServerStatus {
@@ -1258,7 +1258,7 @@ fn resuming_restores_the_token_and_context_meters() {
         agent_model: "model".into(),
         compact_model: "compact".into(),
         messages: Vec::new(),
-        todos: Vec::new(),
+        mission: Default::default(),
         context_tokens: 12_345,
         context_limit: 200_000,
         usage: Some(Usage {

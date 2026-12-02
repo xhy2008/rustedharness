@@ -352,8 +352,11 @@ appended to the tool result.
 - **Token accounting**: counts come exclusively from the `usage` object returned
   by the provider; nothing is estimated or tokenized locally. If a gateway omits
   `usage`, the harness warns once and reports no invented numbers.
-- **Todos**: `todo` maintains a plan. If work remains and the model stops, the
-  harness injects a bounded chase message (at most `chaseLimit` times).
+- **Mission**: `mission` states the final goal of the session in one sentence.
+  While a goal is stated and not marked done, a model that stops without
+  finishing gets a bounded chase message (at most `chaseLimit` times). There is
+  no step list to maintain: the goal and whether it is reached are the whole
+  state.
 - **Project instructions**: the system prompt ends with the contents of
   `AGENTS.md` from the workspace root, or - when the workspace has none - from
   `~/.rustedharness/AGENTS.md`. The workspace file wins outright rather than
@@ -409,8 +412,8 @@ appended to the tool result.
 | `glob` | Workspace file discovery (respects `.gitignore`). |
 | `grep` | Regex content search with glob filters, backed by `grep-searcher`. |
 | `bash` / `powershell` | Run commands in a pty; background mode returns a pid. Which one is chosen in `/settings` → **terminal** (Windows only). |
-| `await` | Wait for a background process and return output/exit status. |
-| `todo` | Replace, merge, or inspect the task list. |
+| `await` | Wait for a background process and return output/exit status; `input` types into its terminal first, byte for byte, so `\r` is Enter and `\u001b` is Esc. |
+| `mission` | State the session goal (`goal`, `done`); unfinished goals trigger a chase. |
 | `web_search` | Web search through the backend chosen in `/settings`. |
 | `lsp` | Ten semantic operations backed by a real language server, with L0 fallback. |
 | `mcp__server__tool` | Tools exposed by configured MCP servers. |
@@ -592,7 +595,7 @@ fresh snapshot so the feed can be rebuilt), language-server installs
 (`describe_lsp`, `install_lsp`) and the terminal (`open_terminal`,
 `terminal_input`, `terminal_resize`, `close_terminal`) are socket commands too,
 because only the connection owns the agent. The UI is a three-column workspace:
-a collapsible session/file tree, the chat stream with a todo dock and composer,
+a collapsible session/file tree, the chat stream with a mission dock and composer,
 and an inspector for code, Markdown/JSON preview, LSP/process activity, or an
 interactive shell in the workspace.
 

@@ -25,14 +25,14 @@ use serde_json::Value;
 use crate::config::{Config, SessionConfig};
 use crate::error::{HarnessError, Result};
 use crate::provider::{ChatMessage, FunctionCall, Role, ToolCall, Usage};
-use crate::tools::todo::TodoItem;
+use crate::tools::mission::Mission;
 
 /// File format version we write. pi migrates v1/v2 up to this on load.
 const FORMAT_VERSION: u32 = 3;
 
 /// Entry kinds that are ours, carried in pi `custom` entries: pi keeps them in
 /// the file and ignores them in the model context.
-const CUSTOM_TODOS: &str = "rustedharness.todos";
+const CUSTOM_MISSION: &str = "rustedharness.mission";
 /// One entry with both model choices. We deliberately do not write
 /// `model_change` records: a session has exactly one current model and one
 /// compaction model, and that is all we restore.
@@ -54,7 +54,7 @@ pub struct LoadedSession {
     pub path: PathBuf,
     pub meta: Option<SessionMeta>,
     pub messages: Vec<ChatMessage>,
-    pub todos: Vec<TodoItem>,
+    pub mission: Mission,
     /// `(summary, messages replaced)` for every compaction on the active branch.
     pub compactions: Vec<(String, usize)>,
     /// A final line that did not parse (typically a torn write after kill -9).
@@ -286,10 +286,10 @@ impl SessionWriter {
         })
     }
 
-    pub fn todos(&mut self, items: &[TodoItem]) -> Result<()> {
+    pub fn mission(&mut self, mission: &Mission) -> Result<()> {
         self.append(EntryKind::Custom {
-            custom_type: CUSTOM_TODOS.to_string(),
-            data: Some(serde_json::to_value(items)?),
+            custom_type: CUSTOM_MISSION.to_string(),
+            data: Some(serde_json::to_value(mission)?),
         })
     }
 
@@ -1102,7 +1102,7 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
         None => chain.clone(),
     };
 
-    let mut todos: Vec<TodoItem> = Vec::new();
+    let mut mission = Mission::default();
     let mut usage: Option<Usage> = None;
     let mut cost_total = 0.0f64;
     let mut cost_seen = false;
@@ -1121,9 +1121,9 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
                 custom_type,
                 data: Some(data),
             } => match custom_type.as_str() {
-                CUSTOM_TODOS => {
-                    if let Ok(items) = serde_json::from_value::<Vec<TodoItem>>(data.clone()) {
-                        todos = items;
+                CUSTOM_MISSION => {
+                    if let Ok(loaded) = serde_json::from_value::<Mission>(data.clone()) {
+                        mission = loaded;
                     }
                 }
                 CUSTOM_MODELS => {
@@ -1202,7 +1202,7 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
             title,
         }),
         messages,
-        todos,
+        mission,
         compactions,
         truncated_tail: false,
         usage,
@@ -1799,7 +1799,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_messages_and_todos() {
+    fn roundtrips_messages_and_mission() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = config(dir.path());
         let mut writer =
@@ -1820,11 +1820,10 @@ mod tests {
             .tool_result("call_1", "read", true, "file contents")
             .unwrap();
         writer
-            .todos(&[TodoItem {
-                id: "t1".into(),
-                content: "do".into(),
-                status: crate::tools::todo::TodoStatus::Pending,
-            }])
+            .mission(&Mission {
+                goal: "ship it".into(),
+                done: false,
+            })
             .unwrap();
         let id = writer.id().to_string();
         drop(writer);
@@ -1842,7 +1841,8 @@ mod tests {
         assert_eq!(loaded.messages[2].content.as_deref(), Some("file contents"));
         assert_eq!(loaded.messages[2].tool_call_id.as_deref(), Some("call_1"));
         assert_eq!(loaded.messages[2].name.as_deref(), Some("read"));
-        assert_eq!(loaded.todos.len(), 1);
+        assert_eq!(loaded.mission.goal, "ship it");
+        assert!(!loaded.mission.done);
         let meta = loaded.meta.unwrap();
         assert_eq!(meta.agent_model, "openai/gpt-5");
         assert_eq!(meta.compact_model, "openai/mini");

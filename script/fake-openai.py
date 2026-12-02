@@ -7,7 +7,7 @@ drive any path by typing it into the composer:
     hello   -> a short answer (the plain path)
     reason  -> reasoning_content chunks, then content
     tool    -> a bash tool call, then an answer once the tool result is back
-    todo    -> a todo tool call, then an answer
+    mission -> a mission tool call stating a goal, then an answer
     patch   -> a write tool call, then an answer
     slow    -> one chunk every 400 ms, for the stop button and streaming UI
     long    -> ~40 KB of text in 200 chunks, for the virtualized feed
@@ -138,14 +138,12 @@ def scenarios(word, messages):
             yield 0.02, {"content": piece}, None, None
         yield 0, {}, "stop", None
         return
-    if word == "tool" or word == "todo" or word == "patch":
+    if word == "tool" or word == "mission" or word == "patch":
         if not has_tool_result:
             if word == "tool":
                 name, args = "bash", {"command": "printf 'tool says hi\\n'"}
-            elif word == "todo":
-                name, args = "todo", {"items": [{"content": "第一步", "status": "completed"},
-                                                {"content": "第二步", "status": "in_progress"},
-                                                {"content": "第三步", "status": "pending"}]}
+            elif word == "mission":
+                name, args = "mission", {"goal": "把工具测试跑通", "done": False}
             else:
                 name, args = "write", {"path": "made-by-tool.txt",
                                        "content": "written by the stub\n"}

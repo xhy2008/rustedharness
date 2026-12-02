@@ -419,12 +419,10 @@ async fn pump(
                 let preview = truncate(content.trim(), 600);
                 eprintln!("\x1b[{color}m{marker} {name}\x1b[0m {preview}");
             }
-            HarnessEvent::TodoUpdated { items } => {
-                if !items.is_empty() {
-                    eprintln!("todos:");
-                    for item in items {
-                        eprintln!("  {} {} ({})", item.status.symbol(), item.content, item.id);
-                    }
+            HarnessEvent::MissionUpdated { goal, done } => {
+                if !goal.trim().is_empty() {
+                    let status = if done { "done" } else { "in progress" };
+                    eprintln!("\x1b[2m[mission: {status}]\x1b[0m {goal}");
                 }
             }
             HarnessEvent::Notice { level, message } => {
@@ -442,10 +440,10 @@ async fn pump(
                     truncate(summary.trim(), 400)
                 );
             }
-            HarnessEvent::Chase { attempt, pending } => {
+            HarnessEvent::Chase { attempt, goal } => {
                 eprintln!(
-                    "\x1b[2m[todo chase {attempt}; {} pending]\x1b[0m",
-                    pending.len()
+                    "\x1b[2m[mission chase {attempt}]\x1b[0m {}",
+                    truncate(goal.trim(), 200)
                 );
             }
             HarnessEvent::DownloadConsent {

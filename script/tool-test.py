@@ -497,28 +497,32 @@ CASES = [
                 {"name": "await", "arguments": {"pid": "$pid",
                                                "timeout_ms": 400}}],
          has=["status: running"]),
+    dict(area="await", name="input 把按键写进 pty（ESC 直达程序）",
+         tool="await", special="await_input",
+         calls=[{"name": "bash", "arguments": {
+                    "command": "python3 -c 'import sys,tty; tty.setraw(0); "
+                               "b=sys.stdin.buffer.read(1); print(\"key\", b.hex())'",
+                    "run_in_background": True}},
+                {"name": "await", "arguments": {"pid": "$pid",
+                                               "input": "\u001b",
+                                               "timeout_ms": 10000}}],
+         has=["sent_bytes: 1", "key 1b"]),
     dict(area="await", name="未知 pid 报错并列出存活进程",
          tool="await", args={"pid": 999999}, ok=False, code="E_UNKNOWN_PID",
          has=["live_pids"]),
 
-    # ---- todo -------------------------------------------------------------
-    dict(area="todo", name="replace：整表替换并回报",
-         tool="todo", args={"items": [
-             {"content": "第一步", "status": "completed"},
-             {"content": "第二步", "status": "in_progress"}]},
-         has=["第一步", "第二步"], meta={"pending": 1}),
-    dict(area="todo", name="不带 items 就是查询",
-         tool="todo", args={}, has=["items"]),
-    dict(area="todo", name="merge=true 按 id 更新",
-         tool="todo", args={"items": [{"id": "t1", "content": "改过的第一步",
-                                       "status": "completed"}], "merge": True},
-         has=["改过的第一步"]),
-    dict(area="todo", name="merge=true 可以插入新条目",
-         tool="todo", args={"items": [{"id": "t9", "content": "新插入",
-                                       "status": "pending"}], "merge": True},
-         has=["新插入"]),
-    dict(area="todo", name="空 content -> E_INVALID_ARGUMENT",
-         tool="todo", args={"items": [{"content": "  ", "status": "pending"}]},
+    # ---- mission ----------------------------------------------------------
+    dict(area="mission", name="声明目标：状态是进行中",
+         tool="mission", args={"goal": "把工具测试跑通", "done": False},
+         has=["把工具测试跑通", "in progress"], meta={"done": False}),
+    dict(area="mission", name="完成后 done=true，状态变 done",
+         tool="mission", args={"goal": "把工具测试跑通", "done": True},
+         has=["status: done"], meta={"done": True}),
+    dict(area="mission", name="空 goal -> E_INVALID_ARGUMENT",
+         tool="mission", args={"goal": "  ", "done": False},
+         ok=False, code="E_INVALID_ARGUMENT"),
+    dict(area="mission", name="缺 done -> E_INVALID_ARGUMENT（两个字段都是必填）",
+         tool="mission", args={"goal": "只有目标"},
          ok=False, code="E_INVALID_ARGUMENT"),
 
     # ---- lsp --------------------------------------------------------------
@@ -884,7 +888,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--area", default=None,
                         help="only one tool's cases (read, write, edit, grep, glob, "
-                             "bash, await, todo, lsp, web_search, registry)")
+                             "bash, await, mission, lsp, web_search, registry)")
     parser.add_argument("--list", action="store_true", help="list cases and exit")
     parser.add_argument("--keep", action="store_true",
                         help="keep the stub and the workspace for inspection")

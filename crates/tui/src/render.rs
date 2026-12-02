@@ -1244,7 +1244,7 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
                 kv("ctrl+c", "clear editor, quit when empty"),
                 kv("ctrl+d", "quit"),
                 kv("ctrl+o", "expand/collapse all tool output"),
-                kv("ctrl+t", "show/hide the todo list"),
+                kv("ctrl+t", "show/hide the mission"),
                 kv("ctrl+f", "file browser"),
                 kv("ctrl+m", "toggle mouse capture (off = native select)"),
                 kv("tab", "complete a command"),
@@ -1283,21 +1283,18 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
             ];
             draw_info_block(frame, body, lines);
         }
-        Overlay::Todos => {
-            let mut lines = vec![panel_title("todos")];
-            if app.todo.is_empty() {
-                lines.push(Line::from(Span::styled("none", style(FAINT))));
-            }
-            for item in &app.todo {
-                let color = match item.status {
-                    rustedharness_core::tools::todo::TodoStatus::Completed => GREEN,
-                    rustedharness_core::tools::todo::TodoStatus::InProgress => YELLOW,
-                    rustedharness_core::tools::todo::TodoStatus::Pending => MUTED,
-                };
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{} ", item.status.symbol()), style(color)),
-                    Span::styled(sanitize(&item.content).into_owned(), style(MUTED)),
-                ]));
+        Overlay::Mission => {
+            let mut lines = vec![panel_title("mission")];
+            let mission = &app.mission;
+            if mission.goal.trim().is_empty() {
+                lines.push(Line::from(Span::styled("no goal stated", style(FAINT))));
+            } else {
+                let color = if mission.done { GREEN } else { YELLOW };
+                lines.push(Line::from(Span::styled(
+                    sanitize(&mission.goal).into_owned(),
+                    style(MUTED),
+                )));
+                lines.push(Line::from(Span::styled(mission.status(), style(color))));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled("any key to close", style(FAINT))));

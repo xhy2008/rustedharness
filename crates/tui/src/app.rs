@@ -4,7 +4,7 @@
 //!   transcript | [overlay] | editor rule | status line | footer
 //!
 //! Feature parity with the web GUI: sessions (list/resume/new), full-screen
-//! file browser and viewer, model picker, todos, LSP status, processes,
+//! file browser and viewer, model picker, mission, LSP status, processes,
 //! download consent, token/context stats, clipboard copy.
 
 use std::cell::RefCell;
@@ -28,7 +28,7 @@ use rustedharness_core::lsp::ServerStatus;
 use rustedharness_core::protocol::{HarnessEvent, SessionSnapshot};
 use rustedharness_core::provider::{ChatMessage, Role};
 use rustedharness_core::shell::{GIT_BASH, POWERSHELL};
-use rustedharness_core::tools::todo::TodoItem;
+use rustedharness_core::tools::mission::Mission;
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::entries::{Entry, EntryKind, ProcessCard};
@@ -167,7 +167,7 @@ pub enum Overlay {
         sel: usize,
     },
     Hotkeys,
-    Todos,
+    Mission,
     Processes,
     Lsp,
     /// Full-screen "add model" flow opened from the model picker.
@@ -322,7 +322,8 @@ pub struct App {
     pub agent: std::sync::Arc<Agent>,
     pub config: Config,
     pub entries: Vec<Entry>,
-    pub todo: Vec<TodoItem>,
+    /// The session goal, as last reported by the agent.
+    pub mission: Mission,
     pub lsp: Vec<ServerStatus>,
     pub processes: BTreeMap<u32, ProcessCard>,
     pub consent: Option<ConsentCard>,
@@ -460,7 +461,7 @@ impl App {
             agent,
             config,
             entries: Vec::new(),
-            todo: Vec::new(),
+            mission: Mission::default(),
             lsp: Vec::new(),
             processes: BTreeMap::new(),
             consent: None,
@@ -519,7 +520,7 @@ impl App {
         let snapshot = agent.snapshot();
         self.agent = agent;
         self.entries.clear();
-        self.todo.clear();
+        self.mission = Mission::default();
         self.lsp.clear();
         self.processes.clear();
         self.consent = None;
@@ -563,7 +564,7 @@ impl App {
         self.output_tokens = usage.map_or(0, |usage| usage.completion_tokens);
         self.cache_hit_pct = usage.and_then(|usage| usage.cache_hit_pct());
         self.cost_usd = snapshot.cost_usd;
-        self.todo = snapshot.todos;
+        self.mission = snapshot.mission;
         for message in snapshot.messages {
             self.push_message(message);
         }
@@ -943,7 +944,7 @@ impl App {
                     self.push_entry(entry);
                 }
             }
-            HarnessEvent::TodoUpdated { items } => self.todo = items,
+            HarnessEvent::MissionUpdated { goal, done } => self.mission = Mission { goal, done },
             HarnessEvent::LspStatus {
                 language,
                 state,
@@ -1081,11 +1082,8 @@ impl App {
                     summary,
                 );
             }
-            HarnessEvent::Chase { attempt, pending } => {
-                self.notice(format!(
-                    "todo chase {attempt}: {} item(s) open",
-                    pending.len()
-                ));
+            HarnessEvent::Chase { attempt, goal } => {
+                self.notice(format!("mission chase {attempt}: {goal}"));
             }
             HarnessEvent::Notice { level, message } => {
                 if level == "cache" {
@@ -1127,7 +1125,7 @@ impl App {
                 // and let useful keys fall through to normal handling.
                 if matches!(
                     self.overlay,
-                    Overlay::Hotkeys | Overlay::Todos | Overlay::Processes | Overlay::Lsp
+                    Overlay::Hotkeys | Overlay::Mission | Overlay::Processes | Overlay::Lsp
                 ) {
                     self.overlay = Overlay::None;
                     if matches!(key.code, KeyCode::Esc) {
@@ -1279,11 +1277,11 @@ impl App {
                     return Ok(());
                 }
                 KeyCode::Char('t') => {
-                    // The todo list is the one panel worth a key of its own.
-                    self.overlay = if matches!(self.overlay, Overlay::Todos) {
+                    // The mission is the one panel worth a key of its own.
+                    self.overlay = if matches!(self.overlay, Overlay::Mission) {
                         Overlay::None
                     } else {
-                        Overlay::Todos
+                        Overlay::Mission
                     };
                     return Ok(());
                 }
@@ -1583,7 +1581,7 @@ impl App {
             Overlay::FileView { .. } => Some(5),
             Overlay::Settings { .. } => Some(6),
             Overlay::Hotkeys => Some(7),
-            Overlay::Todos => Some(8),
+            Overlay::Mission => Some(8),
             Overlay::Processes => Some(9),
             Overlay::Lsp => Some(10),
             Overlay::AddModel(_) => Some(11),
@@ -3080,11 +3078,7 @@ fn tool_summary(name: &str, raw: &str) -> String {
             (Some(op), Some(path)) => format!("{op}  {path}"),
             (_, path) => path.unwrap_or_else(|| first_string(&value, raw)),
         },
-        "todo" => value
-            .get("items")
-            .and_then(serde_json::Value::as_array)
-            .map(|items| format!("{} item{}", items.len(), plural(items.len())))
-            .unwrap_or_else(|| "list".to_string()),
+        "mission" => text("goal").unwrap_or_else(|| "goal".to_string()),
         "await" => value
             .get("pid")
             .map(|pid| format!("pid {pid}"))
@@ -3670,7 +3664,7 @@ mod tests {
         for (command, _) in COMMANDS {
             assert_ne!(*command, "/model <name>", "the picker covers this");
             assert_ne!(*command, "/clear", "/clear was removed");
-            assert_ne!(*command, "/todo", "ctrl+t shows the todo list");
+            assert_ne!(*command, "/mission", "ctrl+t shows the mission");
             assert_ne!(
                 *command, "/compact-model",
                 "the settings panel owns the compaction model"
@@ -3680,16 +3674,16 @@ mod tests {
         assert!(COMMANDS.iter().any(|(command, _)| *command == "/settings"));
     }
 
-    /// ctrl+t owns the todo panel; `/settings` opens a root menu whose
+    /// ctrl+t owns the mission panel; `/settings` opens a root menu whose
     /// compaction submenu edits the live agent and persists the change.
     #[test]
-    fn ctrl_t_toggles_todos_and_settings_edits_compaction() {
+    fn ctrl_t_toggles_the_mission_and_settings_edits_compaction() {
         let mut app = crate::ui_tests::demo_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime = tokio::runtime::Runtime::new().unwrap();
 
         runtime.block_on(app.handle_key(ctrl('t'), &tx)).unwrap();
-        assert!(matches!(app.overlay, Overlay::Todos));
+        assert!(matches!(app.overlay, Overlay::Mission));
         runtime.block_on(app.handle_key(ctrl('t'), &tx)).unwrap();
         assert!(matches!(app.overlay, Overlay::None), "ctrl+t collapses");
 

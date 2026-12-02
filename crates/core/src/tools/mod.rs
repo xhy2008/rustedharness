@@ -2,10 +2,10 @@
 
 pub mod fs_tools;
 pub mod lsp_tool;
+pub mod mission;
 pub mod patch;
 pub mod search;
 pub mod shell_tool;
-pub mod todo;
 pub mod web_tool;
 
 use std::collections::BTreeMap;
@@ -28,7 +28,7 @@ use crate::protocol::HarnessEvent;
 use crate::provider::{Backend, ToolDefinition};
 use crate::web::WebTools;
 
-use self::todo::TodoStore;
+use self::mission::MissionStore;
 
 #[derive(Debug, Clone, Default)]
 pub struct ToolOutput {
@@ -93,7 +93,7 @@ pub struct ToolContext {
     pub resolver: Arc<WorkspacePathResolver>,
     pub config: Arc<Config>,
     pub proc: Arc<ProcRegistry>,
-    pub todo: Arc<TodoStore>,
+    pub mission: Arc<MissionStore>,
     pub lsp: Arc<LspHub>,
     pub index: Arc<CodeIndex>,
     pub web: Arc<WebTools>,
@@ -207,7 +207,7 @@ impl ToolRegistry {
         insert(Arc::new(shell_tool::AwaitTool));
         insert(Arc::new(lsp_tool::LspTool::new(ctx.cwd.clone())));
         insert(Arc::new(web_tool::WebSearchTool));
-        insert(Arc::new(todo::TodoTool));
+        insert(Arc::new(mission::MissionTool));
         // MCP tools are injected as `mcp__server__tool`; a built-in with the
         // same (sanitised) name always wins.
         for tool in ctx.mcp.tools() {
@@ -353,6 +353,10 @@ impl ToolRegistry {
 
 /// Invalidate the name index for a written file and append LSP diagnostics to
 /// the tool result. Returns the diagnostics text for use in `metadata`.
+///
+/// Nothing is appended when no server is involved: a heading with no
+/// diagnostics behind it reads as "this file was checked and is clean", which
+/// is a claim the harness cannot make without a language server.
 pub async fn append_diagnostics(
     ctx: &ToolContext,
     path: &std::path::Path,
@@ -364,14 +368,15 @@ pub async fn append_diagnostics(
         .diagnostics_for(path, ctx.config.edit.diagnostics_timeout_ms)
         .await
     {
-        Some(text) if !text.trim().is_empty() => {
+        crate::lsp::Diagnostics::Unavailable => Value::Null,
+        crate::lsp::Diagnostics::Clean => {
+            content.push_str("\n--- Diagnostics ---\nno diagnostics");
+            Value::Null
+        }
+        crate::lsp::Diagnostics::Errors(text) => {
             content.push_str("\n--- Diagnostics ---\n");
             content.push_str(&text);
             Value::String(text)
-        }
-        _ => {
-            content.push_str("\n--- Diagnostics ---\nno diagnostics");
-            Value::Null
         }
     }
 }
@@ -540,6 +545,31 @@ mod tests {
         }
         assert_eq!(item["properties"]["lines"]["type"], "array");
         assert_eq!(item["properties"]["lines"]["items"]["type"], "string");
+    }
+
+    /// The two arguments a model has to fill in for the newest tools, checked
+    /// as the schema a model reads: types, required lists, and the wording
+    /// that tells it how to write special keys.
+    #[test]
+    fn the_mission_and_await_schemas_say_what_they_take() {
+        let mission = crate::tools::mission::MissionTool.schema();
+        assert_eq!(
+            mission["required"],
+            json!(["goal", "done"]),
+            "a mission is the goal and whether it is reached"
+        );
+        assert_eq!(mission["properties"]["goal"]["type"], "string");
+        assert_eq!(mission["properties"]["done"]["type"], "boolean");
+
+        let schema = crate::tools::shell_tool::AwaitTool.schema();
+        assert_eq!(schema["required"], json!(["pid"]));
+        assert_eq!(schema["properties"]["pid"]["type"], "integer");
+        assert_eq!(schema["properties"]["input"]["type"], "string");
+        let help = schema["properties"]["input"]["description"]
+            .as_str()
+            .expect("the input field explains the escapes");
+        assert!(help.contains("\\r"), "{help}");
+        assert!(help.contains("u001b"), "{help}");
     }
 
     #[test]

@@ -43,8 +43,11 @@ pub enum HarnessEvent {
         name: String,
         text: String,
     },
-    TodoUpdated {
-        items: Vec<crate::tools::todo::TodoItem>,
+    /// The session's goal. An empty `goal` means none was stated; `done`
+    /// stays false until the model marks it reached.
+    MissionUpdated {
+        goal: String,
+        done: bool,
     },
     LspStatus {
         language: String,
@@ -97,7 +100,7 @@ pub enum HarnessEvent {
     },
     Chase {
         attempt: u32,
-        pending: Vec<String>,
+        goal: String,
     },
     Notice {
         level: String,
@@ -201,7 +204,7 @@ pub struct SessionSnapshot {
     pub agent_model: String,
     pub compact_model: String,
     pub messages: Vec<crate::provider::ChatMessage>,
-    pub todos: Vec<crate::tools::todo::TodoItem>,
+    pub mission: crate::tools::mission::Mission,
     pub context_tokens: u64,
     pub context_limit: u64,
     /// Last provider-reported usage, when the session carries one. Keeps the

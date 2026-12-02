@@ -586,7 +586,7 @@ async def area_feed(browser):
     await page.evaluate("""(messages) => window.__rh.applySnapshot({
         session_id: 'snapshot-1', cwd: '""" + str(WS) + """',
         agent_model: 'fake/fake-a', compact_model: '', messages: messages,
-        todos: [], context_tokens: 0, context_limit: 32768 })""", messages)
+        mission: { goal: '', done: false }, context_tokens: 0, context_limit: 32768 })""", messages)
     await page.wait_for_timeout(700)
     mounted = await page.evaluate("() => window.__rh.state.feed.el.size")
     inner = await page.evaluate("() => document.getElementById('feedInner').style.height")
@@ -1297,25 +1297,39 @@ async def area_sessions(browser):
     await page.close()
 
 
-# ------------------------------------------- M. todos, stats, events ----
+# ----------------------------------------- M. mission, stats, events ----
 async def area_events(browser):
     page = await new_page(browser)
-    await turn(page, "todo 建一个待办")
+    await turn(page, "mission 建一个目标")
     await page.wait_for_timeout(500)
-    card = await page.is_visible("#todoCard")
-    count = await text_of(page, "#todoCount")
-    statuses = await page.locator("#todoList .tlabel").all_inner_texts()
-    check("M 事件", "M1 待办卡片：计数与三种状态",
-          card and count == "1/3" and statuses == ["已完成", "进行中", "待处理"],
-          [card, count, statuses])
+    card = await page.is_visible("#missionCard")
+    goal = await text_of(page, "#missionGoal")
+    state = await text_of(page, "#missionState")
+    body = await text_of(page, "#missionBody")
+    check("M 事件", "M1 目标卡片：目标文本与进行中",
+          card and goal == "把工具测试跑通" and state == "进行中" and body == goal,
+          [card, goal, state, body])
 
-    await page.click("#todoHead")
-    collapsed = "closed" in (await page.get_attribute("#todoCard", "class") or "")
-    stored = await page.evaluate("() => localStorage.getItem('rh_todo_closed')")
-    await page.click("#todoHead")
-    check("M 事件", "M2 待办折叠状态被记住",
+    await page.click("#missionHead")
+    collapsed = "closed" in (await page.get_attribute("#missionCard", "class") or "")
+    stored = await page.evaluate("() => localStorage.getItem('rh_mission_closed')")
+    await page.click("#missionHead")
+    check("M 事件", "M1b 目标折叠状态被记住",
           collapsed and stored == "1"
-          and "closed" not in (await page.get_attribute("#todoCard", "class") or ""))
+          and "closed" not in (await page.get_attribute("#missionCard", "class") or ""))
+
+    # The goal is reached: the event flips the chip and the card dims.
+    await inject(page, {"type": "mission_updated", "goal": "把工具测试跑通", "done": True})
+    await page.wait_for_timeout(150)
+    check("M 事件", "M1c done=true 时卡片变成已完成",
+          await text_of(page, "#missionState") == "已完成"
+          and "done" in (await page.get_attribute("#missionCard", "class") or ""),
+          await text_of(page, "#missionState"))
+    # An empty goal is no mission at all, and the card goes away.
+    await inject(page, {"type": "mission_updated", "goal": "", "done": False})
+    await page.wait_for_timeout(150)
+    check("M 事件", "M1d 清空目标后卡片消失",
+          not await page.is_visible("#missionCard"))
 
     await inject(page, {"type": "token_usage", "input_tokens": 12345,
                         "output_tokens": 678, "context_tokens": 15000,
@@ -1356,14 +1370,14 @@ async def area_events(browser):
           chip == "fake/fake-b" and model_toast and ws_toast
           and any("普通警告" in n for n in notes), [chip, model_toast, ws_toast])
 
-    await inject(page, {"type": "chase", "attempt": 2, "pending": ["a", "b"]})
+    await inject(page, {"type": "chase", "attempt": 2, "goal": "把工具测试跑通"})
     await inject(page, {"type": "process_exited", "pid": 4242,
                         "status": "failed", "exit_code": 1})
     await inject(page, {"type": "download_status", "server_id": "pyright",
                         "state": "downloading", "percent": 40})
     notes = [i["text"] for i in await feed(page) if i["kind"] == "note"]
     check("M 事件", "M6 chase/进程失败/下载进度都写成提示",
-          any("待办追问 2" in n for n in notes)
+          any("目标追问 2" in n and "把工具测试跑通" in n for n in notes)
           and any("exit 1" in n for n in notes)
           and any("pyright" in n and "40%" in n for n in notes),
           notes[-3:])

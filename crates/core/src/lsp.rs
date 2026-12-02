@@ -737,6 +737,18 @@ impl LspAnswer {
     }
 }
 
+/// Result of asking a language server about a file. Three answers, because
+/// "no server" and "no errors" must not read the same to a model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Diagnostics {
+    /// LSP is disabled, or nothing is installed for this language.
+    Unavailable,
+    /// A server ran and reported no error-severity diagnostics.
+    Clean,
+    /// Error-severity diagnostics, already formatted one per line.
+    Errors(String),
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStatus {
     pub language: String,
@@ -1487,25 +1499,35 @@ impl LspHub {
         }
     }
 
-    /// Wait for diagnostics of a single file (used after edit/write). Returns
-    /// only error-severity items; `None` means clean (or no server).
-    pub async fn diagnostics_for(&self, path: &Path, timeout_ms: u64) -> Option<String> {
+    /// What the language server has to say about a file that was just written.
+    ///
+    /// `Unavailable` and `Clean` are different answers and callers must not
+    /// merge them: only a server that actually ran can promise a file is free
+    /// of errors. When LSP is disabled or nothing is installed for this
+    /// language, the edit result says nothing at all - a diagnostics heading
+    /// with no diagnostics behind it claims a check that never happened.
+    pub async fn diagnostics_for(&self, path: &Path, timeout_ms: u64) -> Diagnostics {
         if !self.config.enabled {
-            return None;
+            return Diagnostics::Unavailable;
         }
-        let language = language_for_path(path)?;
-        let client = self.ensure_client(language).await?;
-        let diags = client.file_diagnostics(path, language, timeout_ms).await;
-        let items = diags?;
+        let Some(language) = language_for_path(path) else {
+            return Diagnostics::Unavailable;
+        };
+        let Some(client) = self.ensure_client(language).await else {
+            return Diagnostics::Unavailable;
+        };
+        let Some(items) = client.file_diagnostics(path, language, timeout_ms).await else {
+            return Diagnostics::Unavailable;
+        };
         let errors: Vec<String> = items
             .iter()
             .filter(|d| d.get("severity").and_then(Value::as_u64).unwrap_or(1) == 1)
             .map(format_diagnostic)
             .collect();
         if errors.is_empty() {
-            None
+            Diagnostics::Clean
         } else {
-            Some(errors.join("\n"))
+            Diagnostics::Errors(errors.join("\n"))
         }
     }
 

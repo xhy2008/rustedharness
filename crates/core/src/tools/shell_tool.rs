@@ -120,6 +120,10 @@ impl Tool for ShellTool {
 pub struct AwaitArgs {
     pub pid: u32,
     pub timeout_ms: Option<u64>,
+    /// Keystrokes to type into the process terminal before waiting, written
+    /// byte for byte. JSON escapes send special keys: \r Enter, \u001b Esc,
+    /// \u0003 Ctrl-C, \t Tab, \u001b[A arrow up, \u001b[200~text\u001b[201~ paste.
+    pub input: Option<String>,
 }
 
 pub struct AwaitTool;
@@ -131,8 +135,10 @@ impl Tool for AwaitTool {
     }
 
     fn description(&self) -> String {
-        "Wait for a background process started by the shell tool. Returns the sanitized \
-         screen and stats; on timeout the process stays alive with status \"running\"."
+        "Wait for a background process started by the shell tool, and type into its \
+         terminal when it is interactive (`input`). Returns the sanitized screen and \
+         stats; on timeout the process stays alive with status \"running\", and \
+         timeoutMs 0 snapshots without waiting."
             .to_string()
     }
 
@@ -146,9 +152,26 @@ impl Tool for AwaitTool {
 
     async fn run(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput> {
         let args: AwaitArgs = parse_args(args)?;
+        let sent = match args.input.as_deref() {
+            Some(input) => {
+                ctx.proc.send(args.pid, input.as_bytes())?;
+                // Typing is half a round trip. Give the terminal the moment it
+                // needs to echo the keys and the program the moment to react,
+                // or a snapshot taken right after the write shows the screen
+                // from before them.
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                input.len()
+            }
+            None => 0,
+        };
         let outcome = ctx.proc.await_process(args.pid, args.timeout_ms).await?;
+        let typed = if args.input.is_some() {
+            format!("sent_bytes: {sent}\n")
+        } else {
+            String::new()
+        };
         let body = format!(
-            "pid: {}\nstatus: {}\nexit_code: {}\nelapsed_ms: {}\n--- output ---\n{}",
+            "pid: {}\nstatus: {}\nexit_code: {}\nelapsed_ms: {}\n{typed}--- output ---\n{}",
             outcome.pid,
             outcome.status,
             outcome
@@ -167,6 +190,7 @@ impl Tool for AwaitTool {
             "status": outcome.status,
             "exit_code": outcome.exit_code,
             "elapsed_ms": outcome.elapsed_ms,
+            "sent_bytes": sent,
             "stats": outcome.stats,
         })))
     }

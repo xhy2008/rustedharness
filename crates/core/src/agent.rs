@@ -1,4 +1,4 @@
-//! The agent loop: streaming model calls, tool execution, todo chase,
+//! The agent loop: streaming model calls, tool execution, mission chase,
 //! compaction, cancellation, session persistence and token accounting.
 
 use std::path::{Path, PathBuf};
@@ -28,7 +28,7 @@ use crate::session::{
 };
 use crate::shell::ShellSpec;
 use crate::token::UsageTracker;
-use crate::tools::todo::TodoStore;
+use crate::tools::mission::MissionStore;
 use crate::tools::{NoopTracker, PreparedCall, ToolContext, ToolRegistry};
 use crate::web::WebTools;
 
@@ -41,7 +41,7 @@ pub struct Agent {
     tools: RwLock<ToolRegistry>,
     messages: RwLock<Vec<ChatMessage>>,
     session: Mutex<SessionWriter>,
-    todos: Arc<TodoStore>,
+    mission: Arc<MissionStore>,
     usage: Arc<UsageTracker>,
     events: UnboundedSender<HarnessEvent>,
     agent_model: RwLock<String>,
@@ -171,10 +171,10 @@ impl Agent {
         } else {
             agent_model.clone()
         };
-        let todos = Arc::new(TodoStore::new(
+        let mission = Arc::new(MissionStore::new(
             resume
                 .as_ref()
-                .map(|r| r.loaded.todos.clone())
+                .map(|r| r.loaded.mission.clone())
                 .unwrap_or_default(),
         ));
 
@@ -193,7 +193,7 @@ impl Agent {
             &cwd,
             events.clone(),
             backend.clone(),
-            todos.clone(),
+            mission.clone(),
             &compact_model,
             session_id,
         )
@@ -206,7 +206,7 @@ impl Agent {
             tools: RwLock::new(tools),
             messages: RwLock::new(messages),
             session: Mutex::new(session),
-            todos,
+            mission,
             usage: {
                 let tracker = UsageTracker::new();
                 // A resumed session keeps the numbers the provider reported
@@ -260,7 +260,7 @@ impl Agent {
         cwd: &Path,
         events: UnboundedSender<HarnessEvent>,
         backend: Arc<dyn Backend>,
-        todos: Arc<TodoStore>,
+        mission: Arc<MissionStore>,
         compact_model: &str,
         session_id: String,
     ) -> Result<ToolContext> {
@@ -284,7 +284,7 @@ impl Agent {
             resolver,
             config,
             proc,
-            todo: todos,
+            mission,
             lsp,
             index,
             web,
@@ -474,7 +474,7 @@ impl Agent {
         let loaded = crate::session::load_file(&path)?;
         *self.messages.write().unwrap() = loaded.messages;
         self.usage.reset_to(loaded.usage, loaded.cost_usd);
-        self.todos.replace(loaded.todos);
+        self.mission.restore(loaded.mission.clone());
         // A rollback invalidates the cached prompt prefix on purpose, so the
         // next request must not report the re-billed tokens as a miss.
         *self.cache_watch.lock().unwrap() = CacheWatch::new();
@@ -492,7 +492,7 @@ impl Agent {
             agent_model: self.agent_model.read().unwrap().clone(),
             compact_model: self.compact_model.read().unwrap().clone(),
             messages,
-            todos: self.todos.snapshot(),
+            mission: self.mission.snapshot(),
             context_tokens,
             context_limit: self.context_limit(),
             usage: self.usage.last(),
@@ -500,8 +500,8 @@ impl Agent {
         }
     }
 
-    pub fn todo(&self) -> Arc<TodoStore> {
-        self.todos.clone()
+    pub fn mission(&self) -> Arc<MissionStore> {
+        self.mission.clone()
     }
 
     /// Frontend consent decision keyed by the download-consent card id.
@@ -659,7 +659,7 @@ impl Agent {
             &cwd,
             self.events.clone(),
             self.backend(),
-            self.todos.clone(),
+            self.mission.clone(),
             &compact_model,
             old_ctx.session_id.clone(),
         )
@@ -890,30 +890,25 @@ impl Agent {
             }
 
             if calls.is_empty() {
-                if let Some(chase) = self.todos.chase_message() {
+                if let Some(chase) = self.mission.chase_message() {
                     if chases < chase_limit {
                         chases += 1;
-                        let pending: Vec<String> = self
-                            .todos
-                            .pending()
-                            .into_iter()
-                            .map(|t| format!("{} {}", t.id, t.content))
-                            .collect();
+                        let goal = self.mission.snapshot().goal;
                         let _ = self.events.send(HarnessEvent::Chase {
                             attempt: chases,
-                            pending,
+                            goal,
                         });
                         self.push_user(&chase);
                         continue;
                     }
                     let _ = self.events.send(HarnessEvent::Notice {
                         level: "warning".to_string(),
-                        message: "todo chase limit reached; manual intervention required"
+                        message: "mission chase limit reached; manual intervention required"
                             .to_string(),
                     });
                     let _ = self.events.send(HarnessEvent::TurnComplete {
                         turn: turn as u64,
-                        stop_reason: "todo_incomplete".to_string(),
+                        stop_reason: "mission_incomplete".to_string(),
                     });
                     return Ok(());
                 }
@@ -981,9 +976,9 @@ impl Agent {
                     !output.is_error,
                     &content,
                 );
-                if call.function.name == "todo" {
-                    let items = self.todos.snapshot();
-                    let _ = self.session.lock().unwrap().todos(&items);
+                if call.function.name == "mission" {
+                    let mission = self.mission.snapshot();
+                    let _ = self.session.lock().unwrap().mission(&mission);
                 }
                 if !output.images.is_empty() {
                     image_notes.push(content.clone());
@@ -1343,6 +1338,7 @@ pub fn system_prompt(model: &str, instructions: Option<(&str, &str)>) -> String 
 mod tests {
     use super::*;
     use crate::provider::{FunctionCall, ToolCall, Usage};
+    use crate::tools::Tool;
     use async_trait::async_trait;
     use std::time::Duration;
 
@@ -2011,6 +2007,190 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    /// A backend that hands out canned completions in order and keeps every
+    /// request, so a test can see both the loop and what it sent.
+    struct Scripted {
+        steps: std::sync::Mutex<std::collections::VecDeque<Completion>>,
+        requests: std::sync::Mutex<Vec<ChatRequest>>,
+    }
+
+    impl Scripted {
+        fn new(steps: Vec<Completion>) -> Self {
+            Self {
+                steps: std::sync::Mutex::new(steps.into()),
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn say(text: &str) -> Completion {
+            Completion {
+                content: text.into(),
+                finish_reason: Some("stop".into()),
+                ..Default::default()
+            }
+        }
+
+        fn call(name: &str, arguments: Value) -> Completion {
+            Completion {
+                tool_calls: vec![ToolCall {
+                    id: format!("call_{name}"),
+                    kind: "function".into(),
+                    function: FunctionCall {
+                        name: name.to_string(),
+                        arguments: arguments.to_string(),
+                    },
+                }],
+                finish_reason: Some("tool_calls".into()),
+                ..Default::default()
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Backend for Scripted {
+        async fn stream_chat(
+            &self,
+            request: ChatRequest,
+            _sink: Option<UnboundedSender<StreamEvent>>,
+            _cancel: CancellationToken,
+        ) -> Result<Completion> {
+            self.requests.lock().unwrap().push(request);
+            let next = self.steps.lock().unwrap().pop_front();
+            Ok(next.unwrap_or_else(|| Self::say("script exhausted")))
+        }
+    }
+
+    /// The await tool types into the process's terminal and then reports the
+    /// screen, so an interactive background program can be driven at all.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn await_types_into_a_background_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = Agent::with_backend(
+            test_config(dir.path()),
+            dir.path().to_path_buf(),
+            tx,
+            Arc::new(Scripted::new(Vec::new())),
+        )
+        .await
+        .unwrap();
+        let ctx = agent.ctx.read().unwrap().clone();
+        let handle = ctx
+            .proc
+            .spawn_background(
+                "python3 -c 'import sys,tty; tty.setraw(0); b=sys.stdin.buffer.read(1); print(\"key\", b.hex())'",
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let output = crate::tools::shell_tool::AwaitTool
+            .run(
+                &ctx,
+                json!({ "pid": handle.pid, "input": "\u{1b}", "timeout_ms": 5000 }),
+            )
+            .await
+            .unwrap();
+        assert!(
+            output.content.contains("sent_bytes: 1"),
+            "{}",
+            output.content
+        );
+        assert!(
+            output.content.contains("key 1b"),
+            "the ESC never reached the program: {}",
+            output.content
+        );
+        agent.shutdown().await;
+    }
+
+    /// Without a language server there is nothing to diagnose, so the write
+    /// result must not carry a diagnostics section - not even a heading. A
+    /// heading that says "no diagnostics" claims a check nobody ran.
+    #[tokio::test]
+    async fn a_write_without_a_language_server_reports_no_diagnostics() {
+        let dir = tempfile::tempdir().unwrap();
+        let (agent, backend) = run_one_tool(
+            dir.path(),
+            test_config(dir.path()),
+            "write",
+            json!({ "path": "src/lib.rs", "content": "fn main() {}\n" }),
+        )
+        .await;
+        let content = backend.requests.lock().unwrap()[1]
+            .messages
+            .iter()
+            .find(|message| message.role == Role::Tool)
+            .and_then(|message| message.content.clone())
+            .unwrap_or_default();
+        assert!(content.contains("created"), "{content}");
+        assert!(
+            !content.contains("Diagnostics"),
+            "no server, no diagnostics section: {content}"
+        );
+        agent.shutdown().await;
+    }
+
+    /// A goal that is stated and not reached keeps the turn alive: the model
+    /// stops, gets the goal handed back, and runs again. Marking the goal done
+    /// ends the loop.
+    #[tokio::test]
+    async fn an_unfinished_mission_is_chased_until_it_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(Scripted::new(vec![
+            Scripted::call(
+                "mission",
+                json!({ "goal": "ship the release", "done": false }),
+            ),
+            Scripted::say("all set"),
+            Scripted::call(
+                "mission",
+                json!({ "goal": "ship the release", "done": true }),
+            ),
+            Scripted::say("done"),
+        ]));
+        let agent = Agent::with_backend(
+            test_config(dir.path()),
+            dir.path().to_path_buf(),
+            tx,
+            backend.clone(),
+        )
+        .await
+        .unwrap();
+        agent.send("go").await.unwrap();
+
+        let mut chases = 0;
+        let mut stops: Vec<String> = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                HarnessEvent::Chase { attempt, goal } => {
+                    assert_eq!(goal, "ship the release");
+                    assert_eq!(attempt, chases + 1);
+                    chases += 1;
+                }
+                HarnessEvent::TurnComplete { stop_reason, .. } => stops.push(stop_reason),
+                _ => {}
+            }
+        }
+        assert_eq!(chases, 1, "one stop with the goal open buys one reminder");
+        assert_eq!(stops.last().map(String::as_str), Some("completed"));
+        // The reminder is a user message carrying the goal, and the turn that
+        // follows it is a real model call.
+        let reminder = {
+            let requests = backend.requests.lock().unwrap();
+            assert_eq!(requests.len(), 4);
+            requests[2]
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == Role::User)
+                .and_then(|message| message.content.clone())
+                .expect("a user message before the third call")
+        };
+        assert!(reminder.contains("ship the release"), "{reminder}");
+        agent.shutdown().await;
+    }
+
     /// A refactor that spans files is one call. Both files are written, and the
     /// positions are relative to each file's own pre-edit snapshot.
     #[tokio::test]
@@ -2312,7 +2492,7 @@ mod tests {
             prepared("patch", json!({ "files": [] })),
             prepared("read", json!({ "path": "b.txt" })),
             prepared("write", json!({ "path": "c.txt", "content": "x" })),
-            prepared("todo", json!({})),
+            prepared("mission", json!({ "goal": "x", "done": false })),
             prepared("no-such-tool", json!({})),
             prepared("grep", json!({ "pattern": "y" })),
         ];
