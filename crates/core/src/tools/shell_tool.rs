@@ -120,9 +120,8 @@ impl Tool for ShellTool {
 pub struct AwaitArgs {
     pub pid: u32,
     pub timeout_ms: Option<u64>,
-    /// Keystrokes to type into the process terminal before waiting, written
-    /// byte for byte. JSON escapes send special keys: \r Enter, \u001b Esc,
-    /// \u0003 Ctrl-C, \t Tab, \u001b[A arrow up, \u001b[200~text\u001b[201~ paste.
+    /// Keystrokes written into the pty before waiting, byte for byte: \r Enter,
+    /// \u001b Esc, \u0003 Ctrl-C, \t Tab, \u001b[A arrow up.
     pub input: Option<String>,
 }
 
@@ -135,10 +134,10 @@ impl Tool for AwaitTool {
     }
 
     fn description(&self) -> String {
-        "Wait for a background process started by the shell tool, and type into its \
-         terminal when it is interactive (`input`). Returns the sanitized screen and \
-         stats; on timeout the process stays alive with status \"running\", and \
-         timeoutMs 0 snapshots without waiting."
+        "Wait for a background process from the shell tool; type into its terminal with \
+         `input` when it is interactive. Returns the sanitized screen and stats. On \
+         timeout the process stays alive with status \"running\"; timeout_ms 0 snapshots \
+         without waiting."
             .to_string()
     }
 

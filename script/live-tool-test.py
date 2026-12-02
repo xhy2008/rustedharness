@@ -82,8 +82,9 @@ CASES = [
          tools=["grep"], answer="gamma line three"),
     dict(area="write", name="新建文件",
          prompt="用 write 工具创建 hello.txt，内容是 hello live model。",
-         # reading it back to confirm is normal, not a failure
-         tools=["write", "read"], files={"hello.txt": "hello live model"}),
+         # Reading it back to confirm is normal, not a failure, and a model that
+         # ends the file with a newline is making a file, not failing a test.
+         tools=["write", "read"], files={"hello.txt": ("~", "hello live model")}),
     # The headline workflow: read prints `3#VB|const LIMIT…`, the model hands
     # that anchor back as `pos`, and the tool verifies the line still matches.
     # A 2B model gets the anchor right but sometimes forgets `end`, so this is a
@@ -110,9 +111,12 @@ CASES = [
     dict(area="bash", name="跑命令并读结果",
          prompt="用 shell 工具统计 src/main.rs 有多少行（命令自选），把数字告诉我。",
          tools=["bash", "shell", "run", "powershell"], answer="13"),
+    # The model wanders off to real work after stating a goal; what matters is
+    # that the goal reached the tool, not what it said afterwards.
     dict(area="mission", name="定目标",
-         prompt="用 mission 工具把『跑通工具测试』定为本会话的目标，先不要标记完成。",
-         tools=["mission"], answer="跑通工具测试"),
+         prompt="只调用一次 mission 工具，把『跑通工具测试』记为本会话的目标（done=false），"
+                "不要做别的事，然后用一句话确认。",
+         tools=["mission"], args="跑通工具测试"),
     dict(area="lsp", name="查符号",
          prompt="用 lsp 工具以 document_symbols 列出 src/main.rs 的符号。",
          tools=["lsp"], answer="helper"),
@@ -263,6 +267,14 @@ def run_case(case, base_url, model):
             detail += f"（其它工具失败 {others}）"
     elif expected and names and not results:
         ok, detail = False, detail + " 没有 tool_result"
+
+    if case.get("args"):
+        sent = " ".join(json.dumps(call.get("arguments") or {}, ensure_ascii=False)
+                        for call in calls
+                        if tool_matches(expected, call.get("name", "")))
+        if case["args"] not in sent:
+            ok = False
+            detail += f" 参数里没有 {case['args']!r}（{sent[:120]!r}）"
 
     for rel, body in case.get("files", {}).items():
         path = WS / rel

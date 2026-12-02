@@ -54,11 +54,11 @@ impl Tool for LspTool {
     }
 
     fn description(&self) -> String {
-        "Code intelligence via a language server (precise) or the built-in \
-         name-based index (fallback); results say which via match=\"lsp-precise\" or \
-         match=\"name-based\". rename previews unless apply=true. install downloads \
-         a server (the user is asked first), restart restarts one; both take \
-         `server` instead of `path`."
+        "Code intelligence from a language server (precise) or the built-in name-based \
+         index (fallback); the result says which via match=\"lsp-precise\" or \
+         match=\"name-based\". rename previews unless apply=true. install downloads a \
+         server (the user consents first), restart restarts one; both take `server`, not \
+         `path`."
             .to_string()
     }
 

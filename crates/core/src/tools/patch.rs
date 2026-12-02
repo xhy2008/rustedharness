@@ -24,7 +24,7 @@ pub struct PatchFileArgs {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PatchArgs {
     pub files: Vec<PatchFileArgs>,
-    /// Validate and produce a diff without touching disk.
+    /// Validate and produce a diff; nothing is written.
     pub dry_run: Option<bool>,
 }
 
@@ -39,16 +39,15 @@ impl Tool for PatchTool {
     fn description(&self) -> String {
         "Change a file by line: {files: [{path, pos, end, lines}], dry_run?}. Address the \
          lines `read` printed; never retype the old text.\n\
-         - pos/end: first and last line of the range, inclusive, each with the anchor \
-         `read` printed for it (`12#AB`, the part before `|`) or a bare number. Repeat the \
-         same line for a one-line change.\n\
-         - lines: the new content, one entry per line, exactly as it should appear - no \
+         - pos/end: first and last line, inclusive, each with its anchor (`12#AB`, the \
+         part before `|`) or a bare number. One-line change: repeat the same line.\n\
+         - lines: new content, one entry per line, exactly as it should appear. No \
          `12#AB|` prefix, no diff markers. `[]` deletes the range.\n\
          - files: one entry per change; the same path may repeat (bottom-up, all or \
          nothing).\n\
-         Every entry is validated against the file on disk before anything is written: a \
-         stale anchor rejects the whole call (E_STALE_ANCHOR, fresh table returned).\n\
-         Example - insert a line after line 12 (repeat line 12, then the new line):\n\
+         Every entry is checked against the file on disk before any write: a stale anchor \
+         rejects the whole call (E_STALE_ANCHOR, fresh table returned).\n\
+         Example, insert a line after line 12 (repeat line 12, then the new line):\n\
          {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 as read>\",\"// new line\"]}]}"
             .to_string()
     }

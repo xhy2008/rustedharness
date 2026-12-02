@@ -30,9 +30,9 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> String {
-        "Search the web. Returns title, URL and snippet per hit; \
-         `allowed_domains`/`blocked_domains` filter by hostname. `read` takes a URL \
-         for the full page."
+        "Search the web. Returns title, URL and snippet per hit. \
+         `allowed_domains`/`blocked_domains` filter by hostname. `read` takes a URL for \
+         the whole page."
             .to_string()
     }
 

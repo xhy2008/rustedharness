@@ -89,9 +89,9 @@ impl MissionStore {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MissionArgs {
-    /// The final goal of this session, in one sentence.
+    /// Final goal, one sentence.
     pub goal: String,
-    /// true only once the goal has been reached.
+    /// true when the goal is reached.
     pub done: bool,
 }
 
@@ -104,10 +104,9 @@ impl Tool for MissionTool {
     }
 
     fn description(&self) -> String {
-        "State the final goal of this session in one sentence. Call it once with \
-         done=false before starting work, and again with the same goal and done=true \
-         once the goal is reached. While a goal is stated and not done, stopping \
-         without finishing triggers a reminder."
+        "State the final goal of this session, one sentence: call once with done=false \
+         before starting, and again with the same goal and done=true when it is reached. \
+         While a goal is stated and not done, stopping early triggers a reminder."
             .to_string()
     }
 

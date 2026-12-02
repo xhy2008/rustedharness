@@ -36,12 +36,12 @@ pub struct GrepArgs {
     pub case_insensitive: Option<bool>,
     /// Context lines before/after (0-5).
     pub context: Option<usize>,
-    /// Max returned matches (default 50, hard max 200).
+    /// Max matches (default 50, max 200).
     pub limit: Option<usize>,
     pub offset: Option<usize>,
     pub output_mode: Option<OutputMode>,
     pub anchors: Option<bool>,
-    /// Treat pattern as a literal string.
+    /// Literal string, not a regex.
     pub literal: Option<bool>,
 }
 
@@ -54,7 +54,7 @@ impl Tool for GrepTool {
     }
 
     fn description(&self) -> String {
-        "Search file contents (gitignore-aware). anchors=true prefixes each hit with \
+        "Search file contents, gitignore-aware. anchors=true prefixes each hit with \
          `file:line#anchor`; pass only `line#anchor` to `patch`, never the matched line."
             .to_string()
     }

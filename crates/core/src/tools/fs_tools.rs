@@ -17,13 +17,13 @@ pub struct ReadArgs {
     pub path: String,
     /// 1-based first line (files only).
     pub offset: Option<usize>,
-    /// Maximum number of lines.
+    /// Max lines.
     pub limit: Option<usize>,
-    /// Emit original content without line/anchor prefixes.
+    /// Raw content, no line/anchor prefixes.
     pub raw: Option<bool>,
-    /// Instruction for extracting URL content (the compact model answers it).
+    /// What to extract from the URL; the compact model answers.
     pub prompt: Option<String>,
-    /// Byte cap for the window (default 100000).
+    /// Byte cap (default 100000).
     pub max_bytes: Option<usize>,
 }
 
@@ -36,11 +36,11 @@ impl Tool for ReadTool {
     }
 
     fn description(&self) -> String {
-        "Read a file, list a directory, fetch a URL, or view an image. Files come back \
-         as `line#anchor|content` windows; give `patch` only `line#anchor` (e.g. \
-         `12#AB`), never the whole line. offset/limit/raw/max_bytes apply to files only. \
-         A URL returns cached markdown, or the compact model's answer to `prompt` \
-         (untrusted either way). Images are attached, downscaled above `image.maxEdge`."
+        "Read a file, list a directory, fetch a URL, attach an image. Files return \
+         `line#anchor|content` windows: give `patch` only `line#anchor` (`12#AB`), never \
+         the whole line. offset/limit/raw/max_bytes: files only. URL: cached markdown, or \
+         the compact model's answer to `prompt`, untrusted either way. Images attach, \
+         downscaled above `image.maxEdge`."
             .to_string()
     }
 
@@ -325,7 +325,7 @@ pub fn is_binary(bytes: &[u8]) -> bool {
 pub struct WriteArgs {
     pub path: String,
     pub content: String,
-    /// Replace the whole file atomically instead of appending.
+    /// Replace the whole file atomically; default appends.
     pub overwrite: Option<bool>,
 }
 
@@ -338,8 +338,8 @@ impl Tool for WriteTool {
     }
 
     fn description(&self) -> String {
-        "Create a file, or append when it exists (never silently overwritten); \
-         overwrite=true replaces it atomically."
+        "Create a file; append when it exists, never silently overwrite. overwrite=true \
+         replaces it atomically."
             .to_string()
     }
 

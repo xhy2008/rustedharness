@@ -1,5 +1,32 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：快捷键回到 ctrl+t 折叠思考、ctrl+m 打开 mission、按 caveman 规则压 schema（2026-11-29）
+
+1. **ctrl+t 恢复成"展开/折叠全部思考块"**（`toggle_all(EntryKind::Reasoning)`）。任务清单拿走
+   这个键之前，它本来就是显示/隐藏思考的开关；`ctrl+o` 继续管工具输出。真机 pty 验证：`CSI
+   116;5u` 一按，两块 `v thinking` 都摊开。
+2. **mission 面板挪到 ctrl+m**，鼠标捕获因此让位给 **ctrl+y**（`/hotkeys` 面板和两条提示都改）。
+   顺带发现了 ctrl+m 的真实处境：键盘一直把它发成 `0x0D`，也就是回车，传统终端里 crossterm
+   分不出这两者（实测 `\r` 就是提交）。所以启动时 push 了
+   `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES`：支持 kitty 键盘协议的终端会把 ctrl+m
+   作为 ctrl+m 送进来，不支持的终端忽略这条请求、行为完全不变。再补一个 `/mission` 命令
+   （打印目标 + 状态）作为无论如何都能用的入口。
+3. **按 caveman 的规则重写工具描述**（[JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)）。
+   用的是它能用在 schema 上的那几条：砍客套、短词、冠词可省、一句一个意思、祈使句；否定词全部
+   保留，数字/字段名/错误码/JSON 示例逐字不动，不用箭头、不自造缩写。
+
+   | | 改前 | 改后 |
+   | --- | --- | --- |
+   | 工具定义字符 | 7962 | 7607（−4.5%） |
+   | Qwen3.8-27B 实测 prompt token | 2761 | 2683（−2.8%） |
+   | live 14 例（Qwen3.8-27B / DeepSeek-V4.1-Flash） | 14/14 / 14/14\* | 14/14 / 14/14 |
+   | tool-test.py | 112/112 | 112/112 |
+
+   \* 改前 DeepSeek 的 `write` 例失败是因为用例要求文件内容逐字节相等，而模型写了结尾换行；
+   把用例改成"包含"后两边都过。**结论写在 `docs/tool-testing.md` §13.0**：只省了 4.5%，因为文本
+   已经压过三轮；caveman 自己的数据（Adobe 论文）说压 prompt 会让答案变差，它真正压的是模型
+   读到的**工具输出**，那一块我们已经用"溢写成日志 + 压缩老回合 + 复用缓存前缀"做了。
+
 ## 已完成：todo → mission、await 能敲键盘、没装 LSP 就不报诊断（2026-11-29）
 
 三件事，都是"少一层假装"：
