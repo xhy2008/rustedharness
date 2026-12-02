@@ -1338,6 +1338,7 @@ pub fn system_prompt(model: &str, instructions: Option<(&str, &str)>) -> String 
 mod tests {
     use super::*;
     use crate::provider::{FunctionCall, ToolCall, Usage};
+    #[cfg(unix)]
     use crate::tools::Tool;
     use async_trait::async_trait;
     use std::time::Duration;

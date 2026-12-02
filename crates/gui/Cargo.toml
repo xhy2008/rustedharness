@@ -7,10 +7,18 @@ license.workspace = true
 
 [features]
 default = []
-desktop = ["dep:tauri", "dep:tauri-build", "dep:rustedharness-web", "dep:tokio"]
+desktop = [
+  "dep:tauri",
+  "dep:tauri-build",
+  "dep:rustedharness-core",
+  "dep:rustedharness-web",
+  "dep:tokio",
+]
 
 [dependencies]
-rustedharness-core = { path = "../core" }
+# Only the desktop shell reads the config; without the feature nothing here
+# touches the core, and an unconditional dependency is dead weight.
+rustedharness-core = { path = "../core", optional = true }
 rustedharness-web = { path = "../web", optional = true }
 tauri = { version = "2", optional = true }
 tokio = { workspace = true, optional = true }
