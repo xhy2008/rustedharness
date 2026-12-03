@@ -1246,7 +1246,7 @@ fn draw_overlay(app: &App, frame: &mut Frame, body: Rect) {
                 kv("ctrl+o", "expand/collapse all tool output"),
                 kv("ctrl+t", "expand/collapse all thinking"),
                 kv("ctrl+f", "file browser"),
-                kv("ctrl+m", "show/hide the mission"),
+                kv("ctrl+g", "show/hide the mission"),
                 kv("ctrl+y", "toggle mouse capture (off = native select)"),
                 kv("tab", "complete a command"),
                 kv("ctrl+v", "paste the clipboard"),

@@ -26,10 +26,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use crossterm::cursor::{self, MoveTo};
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
-use crossterm::event::{
-    DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-};
+use crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use crossterm::execute;
 use crossterm::style::Print;
 use crossterm::terminal::{
@@ -64,27 +61,16 @@ pub async fn run(config: Config, cwd: PathBuf, resume: Option<String>) -> Result
     // Bracketed paste: without it the console does not mark pasted text, so
     // ctrl+v/v right-click paste arrives as a burst of key events or not at
     // all; with it crossterm reports one `Event::Paste`.
-    //
-    // Keyboard enhancement: on a terminal that speaks the protocol this is what
-    // makes ctrl+m arrive as ctrl+m instead of the carriage return a keyboard
-    // has always sent for it (and the same for ctrl+i / ctrl+[). Terminals
-    // without the protocol ignore the request and behave exactly as before, so
-    // nothing degrades; crossterm parses the sequences either way.
     let _ = execute!(
         stdout,
         EnableMouseCapture,
         EnableBracketedPaste,
         DisableLineWrap
     );
-    let _ = execute!(
-        stdout,
-        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
-    );
     let previous_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let _ = execute!(
             std::io::stdout(),
-            PopKeyboardEnhancementFlags,
             DisableBracketedPaste,
             DisableMouseCapture,
             EnableLineWrap
@@ -129,7 +115,6 @@ pub async fn run(config: Config, cwd: PathBuf, resume: Option<String>) -> Result
     graceful_shutdown(&app.agent).await;
     let _ = execute!(
         stdout,
-        PopKeyboardEnhancementFlags,
         DisableBracketedPaste,
         DisableMouseCapture,
         EnableLineWrap

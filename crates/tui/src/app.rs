@@ -407,7 +407,6 @@ const COMMANDS: &[(&str, &str)] = &[
         "/settings",
         "open settings (compaction model, thinking and limits)",
     ),
-    ("/mission", "show the goal this session is working towards"),
     ("/files", "browse the workspace file tree"),
     ("/view <path>", "open a file read-only"),
     ("/lsp", "language server status"),
@@ -1281,7 +1280,11 @@ impl App {
                     self.toggle_all(EntryKind::Reasoning);
                     return Ok(());
                 }
-                KeyCode::Char('m') => {
+                // ctrl+g, not ctrl+m: ctrl+m *is* the carriage return a
+                // keyboard sends for Enter, so a terminal without the kitty
+                // protocol cannot tell them apart. ctrl+g reaches us as 0x07
+                // everywhere.
+                KeyCode::Char('g') => {
                     self.overlay = if matches!(self.overlay, Overlay::Mission) {
                         Overlay::None
                     } else {
@@ -2103,14 +2106,6 @@ impl App {
                 self.overlay = Overlay::Settings {
                     page: SettingsPage::Root,
                     sel: 0,
-                }
-            }
-            "/mission" => {
-                let mission = self.agent.mission().snapshot();
-                if mission.goal.trim().is_empty() {
-                    self.notice("mission: no goal stated");
-                } else {
-                    self.notice(format!("mission: {} ({})", mission.goal, mission.status()));
                 }
             }
             "/procs" => self.overlay = Overlay::Processes,
@@ -3683,29 +3678,23 @@ mod tests {
         for (command, _) in COMMANDS {
             assert_ne!(*command, "/model <name>", "the picker covers this");
             assert_ne!(*command, "/clear", "/clear was removed");
-            assert_ne!(*command, "/mission-panel", "ctrl+m opens the mission panel");
             assert_ne!(
                 *command, "/compact-model",
                 "the settings panel owns the compaction model"
             );
+            assert_ne!(*command, "/mission", "ctrl+g opens the mission panel");
         }
         // The settings panel is back and drives compaction.
         assert!(COMMANDS.iter().any(|(command, _)| *command == "/settings"));
     }
 
-    /// ctrl+m owns the mission panel and ctrl+t folds every thinking block;
     /// `/settings` opens a root menu whose compaction submenu edits the live
     /// agent and persists the change.
     #[test]
-    fn ctrl_m_toggles_the_mission_and_settings_edits_compaction() {
+    fn settings_edits_the_live_compaction() {
         let mut app = crate::ui_tests::demo_app();
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-
-        runtime.block_on(app.handle_key(ctrl('m'), &tx)).unwrap();
-        assert!(matches!(app.overlay, Overlay::Mission));
-        runtime.block_on(app.handle_key(ctrl('m'), &tx)).unwrap();
-        assert!(matches!(app.overlay, Overlay::None), "ctrl+m collapses");
 
         // The root page lists notices, 429 retries, web search, then compaction
         // (plus a terminal row on Windows), so rows are found by name.
@@ -4362,20 +4351,20 @@ mod tests {
         );
     }
 
-    /// ctrl+m opens the mission panel; `/mission` prints the same goal for a
-    /// terminal that cannot send ctrl+m at all.
+    /// ctrl+g is the mission panel: it opens, shows whatever goal the agent
+    /// holds, and closes on the next press.
     #[test]
-    fn ctrl_m_and_the_mission_command_show_the_goal() {
+    fn ctrl_g_opens_the_mission_panel() {
         let mut app = crate::ui_tests::demo_app();
         app.agent.mission().set("ship the release".into(), false);
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let before = app.entries.len();
-        runtime.block_on(app.run_command("/mission", &tx)).unwrap();
-        assert_eq!(app.entries.len(), before + 1);
-        let text = &app.entries.last().unwrap().body;
-        assert!(text.contains("ship the release"), "{text}");
-        assert!(text.contains("in progress"), "{text}");
+        press_key(&mut app, ctrl('g'));
+        assert!(matches!(app.overlay, Overlay::Mission));
+        // What the panel draws is what the agent holds.
+        let mission = app.agent.mission().snapshot();
+        assert_eq!(mission.goal, "ship the release");
+        assert_eq!(mission.status(), "in progress");
+        press_key(&mut app, ctrl('g'));
+        assert!(matches!(app.overlay, Overlay::None));
     }
 
     /// Under the kitty keyboard protocol ctrl+enter and ctrl+tab arrive as

@@ -1,16 +1,18 @@
 # TODO / 交接文档（2026-11-08）
 
-## 已完成：快捷键回到 ctrl+t 折叠思考、ctrl+m 打开 mission、按 caveman 规则压 schema（2026-11-29）
+## 已完成：快捷键回到 ctrl+t 折叠思考、ctrl+g 打开 mission、按 caveman 规则压 schema（2026-11-29）
 
-1. **ctrl+t 恢复成"展开/折叠全部思考块"**（`toggle_all(EntryKind::Reasoning)`）。任务清单拿走
+1. **ctrl+t 恢复成“展开/折叠全部思考块”**（`toggle_all(EntryKind::Reasoning)`）。任务清单拿走
    这个键之前，它本来就是显示/隐藏思考的开关；`ctrl+o` 继续管工具输出。真机 pty 验证：`CSI
    116;5u` 一按，两块 `v thinking` 都摊开。
-2. **mission 面板挪到 ctrl+m**，鼠标捕获因此让位给 **ctrl+y**（`/hotkeys` 面板和两条提示都改）。
-   顺带发现了 ctrl+m 的真实处境：键盘一直把它发成 `0x0D`，也就是回车，传统终端里 crossterm
-   分不出这两者（实测 `\r` 就是提交）。所以启动时 push 了
-   `KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES`：支持 kitty 键盘协议的终端会把 ctrl+m
-   作为 ctrl+m 送进来，不支持的终端忽略这条请求、行为完全不变。再补一个 `/mission` 命令
-   （打印目标 + 状态）作为无论如何都能用的入口。
+2. **mission 面板放在 ctrl+g**（“goal”），鼠标捕获让位给 **ctrl+y**（`/hotkeys` 面板和两条提示
+   都改）。先试过 ctrl+m：键盘一直把它发成 `0x0D`，也就是回车，传统终端里 crossterm 分不出这
+   两者（实测 `\r` 就是提交）。这条路要走就得 push `DISAMBIGUATE_ESCAPE_CODES` 找 kitty 协议
+   帮忙，再补一个 `/mission` 命令兜底——两个都是为了迁就一个键。**最后决定不做迁就**：改用
+   谁都发得出来的 ctrl+g（`0x07`），协议 push 和 `/mission` 命令都删了，一个键一条路。
+   顺带修了一个自己引入的回归：开了协议之后 ctrl+enter/ctrl+tab 会作为独立键到达，被 ctrl 分支
+   的 `_ => return` 吞掉；兜底现在只吞 `KeyCode::Char(_)`（ctrl+a 不能变成字母 a），非字符键回落
+   到普通含义。CSI-u 终端（crossterm 不管我们有没有 push 都会解析）从此不会再丢键。
 3. **按 caveman 的规则重写工具描述**（[JuliusBrussee/caveman](https://github.com/JuliusBrussee/caveman)）。
    用的是它能用在 schema 上的那几条：砍客套、短词、冠词可省、一句一个意思、祈使句；否定词全部
    保留，数字/字段名/错误码/JSON 示例逐字不动，不用箭头、不自造缩写。
