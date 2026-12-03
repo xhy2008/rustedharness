@@ -1,5 +1,41 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：全仓清扫——死代码、死分支、一个真 bug（2026-11-30）
+
+做了一次“从头看一遍”的清扫，只改有依据的东西，结论都写在这里。
+
+1. **死代码：没有。** `cargo clippy -D warnings` 本来就拦私有未用项；再补一次全仓扫描
+   （含 `pub`），唯一被点名的两批东西都不是死代码：
+   - `crates/tui/src/markdown.rs` 里的 `table_header`/`table_cell`/`table_border`/`list_marker`/
+     `heading_marker`/`code_block_fence`：`impl tui_markdown::StyleSheet for Skin` 的 trait 方法，
+     调用方在依赖库里，本仓自然一次都不提。
+   - `crates/core/src/tools/search.rs` 的 `context_break`/`binary_data`：`grep_searcher::Sink`
+     的 trait 方法，同上。
+2. **真 bug：打了一半的 API key 会被别的 ctrl 组合键扔了。** `handle_key` 的 ctrl 分支跑在 overlay
+   之前，所以在“填 search key”、add-model 向导里按 ctrl+g/t/o 会把面板换掉，输入全丢。现在
+   这些键遇到带光标的 overlay 就让路（`App::overlay_takes_text`），测试
+   `a_half_typed_field_keeps_the_panel_keys_out` 用故意去掉 `if !typing` 的方式验过会红。
+3. **`Mission::status()` 的分支表多一层。** 原来是 `match (active(), done)`，其中 `(false, true)`
+   = “goal 为空 + done” → 报 “done”，等于报一个没立过的目标完成。现在空 goal 一律 “none”，
+   测试 `an_empty_goal_is_no_mission_even_when_flagged_done` 验过（旧实现下红）。
+4. **死分支：** `back_to_browser` 里 `name` 的两个 match 分支都返回 `Some`，`else` 永远走不到，
+   收成一行 `rsplit_once('/').unwrap_or(("", rel))`。
+5. **两处 `self.scroll + row` 改成 `saturating_add`：** `follow` 模式下 `scroll` 是 `usize::MAX`
+   （渲染时归位），万一鼠标事件插在归位之前就是 debug 模式的加法溢出 panic。行为不变。
+6. **一个文档 bug：** `shared_prefix` 头顶挂着“Insert one character at the caret”，那是
+   `insert_at` 的注释在上次搬家时掉下来的。已归位。另外 `insert_text_at` 先把 `cursor`
+   夹到字符数内（光标是字符下标、字符串按字节索引，越界会让后续编辑错位）。
+7. **`format_cost` 里的 `narrow('¥').unwrap_or(...)`** 收成直接的字面量：`narrow` 对 `¥` 永远
+   返 `Some`，那个 `unwrap_or` 是死的。
+8. **看了但没动的：** `on_harness_event`（274 行）、`overlay_confirm`（273 行）、`handle_key`
+   （231 行）三个大 match。它们是按事件/overlay 分派的 reducer，每个分支各自内聚；拆成
+   per-variant 方法只会把同一套状态搬来搬去，还给不上测试。`move_sel` 的两遍 match 也不是
+   屎，是借用检查逼的（`settings_items()` 要读 overlay，不能同时持有 `sel` 的可变借用），
+   已经加注释写清楚。
+
+门禁：`cargo fmt --all -- --check` 干净，`clippy --workspace --all-targets -D warnings` 0 告警，
+`cargo test --workspace` = core 241 / tui 63 / web 8 / cli 2 全绿。
+
 ## 已完成：快捷键回到 ctrl+t 折叠思考、ctrl+g 打开 mission、按 caveman 规则压 schema（2026-11-29）
 
 1. **ctrl+t 恢复成“展开/折叠全部思考块”**（`toggle_all(EntryKind::Reasoning)`）。任务清单拿走

@@ -682,7 +682,9 @@ impl App {
     pub(crate) fn toggle_row(&mut self, row: u16) {
         let index = {
             let owners = self.owner_cache.borrow();
-            owners.get(self.scroll + row as usize).copied()
+            owners
+                .get(self.scroll.saturating_add(row as usize))
+                .copied()
         };
         let Some(index) = index else { return };
         let Some(entry) = self.entries.get_mut(index) else {
@@ -1199,6 +1201,9 @@ impl App {
     }
 
     fn move_sel(&mut self, down: bool) {
+        // Two passes on purpose: the row count is a `&self` question (the
+        // settings page counts rows by reading the overlay it belongs to), and
+        // holding `sel` mutably would make that read a borrow error.
         let len = match &self.overlay {
             Overlay::Slash { items, .. } => items.len(),
             Overlay::Model { items, filter, .. } => model_filtered(items, filter).len(),
@@ -1257,6 +1262,10 @@ impl App {
         }
 
         if ctrl {
+            // A field with a caret keeps its keys. Swapping the panel under a
+            // half-typed API key would throw the typing away, and none of these
+            // chords means anything to a text field.
+            let typing = self.overlay_takes_text();
             match key.code {
                 KeyCode::Char('c') => {
                     if self.input.is_empty() && !self.overlay_active() {
@@ -1272,11 +1281,11 @@ impl App {
                     self.quit = true;
                     return Ok(());
                 }
-                KeyCode::Char('o') => {
+                KeyCode::Char('o') if !typing => {
                     self.toggle_all(EntryKind::Tool);
                     return Ok(());
                 }
-                KeyCode::Char('t') => {
+                KeyCode::Char('t') if !typing => {
                     self.toggle_all(EntryKind::Reasoning);
                     return Ok(());
                 }
@@ -1284,7 +1293,7 @@ impl App {
                 // keyboard sends for Enter, so a terminal without the kitty
                 // protocol cannot tell them apart. ctrl+g reaches us as 0x07
                 // everywhere.
-                KeyCode::Char('g') => {
+                KeyCode::Char('g') if !typing => {
                     self.overlay = if matches!(self.overlay, Overlay::Mission) {
                         Overlay::None
                     } else {
@@ -1576,6 +1585,15 @@ impl App {
         !matches!(self.overlay, Overlay::None)
     }
 
+    /// True for the overlays that own a caret: their keys belong to the field,
+    /// not to the global panel toggles.
+    fn overlay_takes_text(&self) -> bool {
+        matches!(
+            self.overlay,
+            Overlay::WebSearchKey { .. } | Overlay::AddModel(_)
+        )
+    }
+
     /// Identity of the current overlay: `None` when nothing is shown, else the
     /// overlay kind. Only the *kind* is part of the key - not the number of
     /// rows - because the row count changes on every keystroke while a picker
@@ -1643,7 +1661,7 @@ impl App {
         let cache = self.lines_cache.borrow();
         let mut picked: Vec<String> = Vec::new();
         for row in top..=bottom {
-            let index = self.scroll + row;
+            let index = self.scroll.saturating_add(row);
             let Some(line) = cache.get(index) else {
                 continue;
             };
@@ -2843,15 +2861,8 @@ impl App {
     /// Return to the directory listing that contains `rel`, with the cursor on
     /// it. Esc uses this, and so does anything that cannot show the file.
     fn back_to_browser(&mut self, rel: &str) {
-        let (dir, name) = match rel.rsplit_once('/') {
-            Some((dir, name)) => (dir.to_string(), Some(name.to_string())),
-            None => (String::new(), Some(rel.to_string())),
-        };
-        if let Some(name) = name {
-            self.open_file_browser_at(&dir, BrowserFocus::Entry(&name));
-        } else {
-            self.open_file_browser_at(&dir, BrowserFocus::Parent);
-        }
+        let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        self.open_file_browser_at(dir, BrowserFocus::Entry(name));
     }
 
     /// List the user inputs, newest first: the last one is the usual target.
@@ -3292,7 +3303,6 @@ fn credential_state(search: &SearchConfig, backend: SearchBackend) -> &'static s
     }
 }
 
-/// Insert one character at the caret of a single-line field.
 /// Longest prefix every candidate starts with, compared by whole characters
 /// so a multi-byte name is never cut in half. `None` when nothing is shared.
 fn shared_prefix<'a>(values: &[&'a str]) -> Option<&'a str> {
@@ -3317,12 +3327,17 @@ fn shared_prefix<'a>(values: &[&'a str]) -> Option<&'a str> {
     Some(&first[..end])
 }
 
+/// Insert one character at the caret of a single-line field.
 fn insert_at(text: &mut String, cursor: &mut usize, c: char) {
     let mut buffer = [0u8; 4];
     insert_text_at(text, cursor, c.encode_utf8(&mut buffer));
 }
 
 fn insert_text_at(text: &mut String, cursor: &mut usize, chunk: &str) {
+    // The caret counts characters, the string is indexed by bytes. A caret
+    // past the end would push every later edit to the wrong place, so it is
+    // clamped here rather than trusted.
+    *cursor = (*cursor).min(text.chars().count());
     let byte = text
         .char_indices()
         .nth(*cursor)
@@ -4349,6 +4364,25 @@ mod tests {
                 .any(|e| e.kind == EntryKind::Reasoning && e.expanded),
             "the second press closes them"
         );
+    }
+
+    /// A field with a caret is not a panel: the global ctrl chords leave it
+    /// alone, so a half-typed API key is never thrown away by a stray key.
+    #[test]
+    fn a_half_typed_field_keeps_the_panel_keys_out() {
+        let mut app = crate::ui_tests::demo_app();
+        app.overlay = Overlay::WebSearchKey {
+            backend: SearchBackend::Brave,
+            text: "half-typed".into(),
+            cursor: 10,
+        };
+        for key in [ctrl('g'), ctrl('t'), ctrl('o')] {
+            press_key(&mut app, key);
+        }
+        let Overlay::WebSearchKey { text, .. } = &app.overlay else {
+            panic!("a panel key closed the field");
+        };
+        assert_eq!(text, "half-typed");
     }
 
     /// ctrl+g is the mission panel: it opens, shows whatever goal the agent

@@ -30,10 +30,12 @@ impl Mission {
     }
 
     pub fn status(&self) -> &'static str {
-        match (self.active(), self.done) {
-            (true, _) => "in progress",
-            (false, true) => "done",
-            (false, false) => "none",
+        if self.goal.trim().is_empty() {
+            "none"
+        } else if self.done {
+            "done"
+        } else {
+            "in progress"
         }
     }
 }
@@ -164,5 +166,18 @@ mod tests {
         assert_eq!(mission.goal, "ship it");
         assert!(mission.done);
         assert!(store.chase_message().is_none());
+    }
+
+    /// A session file can carry `done` from a goal that is no longer there.
+    /// "done" with an empty goal would be a claim nobody made, so an empty goal
+    /// outranks the flag.
+    #[test]
+    fn an_empty_goal_is_no_mission_even_when_flagged_done() {
+        let mission = Mission {
+            goal: "  ".into(),
+            done: true,
+        };
+        assert!(!mission.active());
+        assert_eq!(mission.status(), "none");
     }
 }

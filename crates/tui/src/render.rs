@@ -989,14 +989,10 @@ fn clip_line(line: Line<'static>, width: u16) -> Line<'static> {
 }
 
 fn format_cost(cost: f64) -> String {
-    // The footer is drawn straight into the frame buffer, never through
-    // `sanitize`, so it has to fold its own ambiguous glyphs; `narrow` is the
-    // only table that knows how.
-    let unit = if ascii_glyphs() {
-        narrow('\u{00a5}').unwrap_or("\u{00a5}")
-    } else {
-        "\u{00a5}"
-    };
+    // The footer is painted straight into the frame buffer, never through
+    // `sanitize`, so it folds its own ambiguous glyph here. `narrow` is the only
+    // table that knows how, and it always maps the currency sign.
+    let unit = if ascii_glyphs() { "CNY " } else { "\u{00a5}" };
     if cost == 0.0 {
         format!("{unit}0")
     } else if cost < 0.01 {
