@@ -1314,7 +1314,14 @@ impl App {
                     });
                     return Ok(());
                 }
-                _ => return Ok(()),
+                // An unbound control chord is not text: ctrl+a must not type
+                // "a". A non-character key keeps its plain meaning instead -
+                // with the kitty protocol ctrl+enter and ctrl+tab arrive apart
+                // from Enter and Tab, and on a legacy terminal they *are*
+                // Enter and Tab, so swallowing them here would make enabling
+                // the protocol lose a key the user already had.
+                KeyCode::Char(_) => return Ok(()),
+                _ => {}
             }
         }
 
@@ -4369,6 +4376,35 @@ mod tests {
         let text = &app.entries.last().unwrap().body;
         assert!(text.contains("ship the release"), "{text}");
         assert!(text.contains("in progress"), "{text}");
+    }
+
+    /// Under the kitty keyboard protocol ctrl+enter and ctrl+tab arrive as
+    /// their own keys; on a legacy terminal they *are* Enter and Tab. The
+    /// former must not lose the meaning the latter has always had, while an
+    /// unbound letter chord must not turn into text.
+    #[test]
+    fn unbound_control_chords_keep_the_plain_key_or_do_nothing() {
+        let mut app = crate::ui_tests::demo_app();
+        app.entries.clear();
+        app.input.clear();
+        app.cursor = 0;
+
+        press_key(&mut app, ctrl('a'));
+        assert_eq!(typed(&app), "", "ctrl+a is not the letter a");
+
+        app.input = "hi".chars().collect();
+        app.cursor = app.input.len();
+        press_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+        );
+        assert_eq!(typed(&app), "", "ctrl+enter submits like enter");
+        assert!(
+            app.entries
+                .iter()
+                .any(|entry| entry.kind == EntryKind::User && entry.body == "hi"),
+            "the prompt was sent"
+        );
     }
 
     /// ctrl+y hands mouse reporting back to the terminal, and back again.
