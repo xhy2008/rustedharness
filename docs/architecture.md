@@ -83,13 +83,20 @@ the second read still sees the patch. Unknown tools (MCP) and unusable arguments
 share freely; they touch nothing. Grouping is `ToolRegistry::plan`, a pure
 function, so the decision table is unit-tested without running anything.
 
+`await` is decided per call: waiting is a read of another process's screen, so
+two waits belong in one group and share it with reads, while `input` (keystrokes
+into that terminal) may make the program change the workspace and is a barrier.
+An empty `input` types nothing and counts as a wait.
+
 Within a group the futures are joined on this task (no `spawn`, so tools keep
 borrowing `&ToolContext`). Results are then emitted in request order, so the
 transcript and the event stream keep the model's order. Two 400 ms fetches in one
 message finish in ~400 ms; the test asserts it stays under 700 ms, and running
-them serially turns it red. Cancellation is checked between groups: calls that
-never started are reported as `E_CANCELLED` results so their cards resolve, and
-the transcript is left alone — a cancelled turn does not continue.
+them serially turns it red. The same holds for two `await`s on two background
+processes (`two_awaits_wait_side_by_side`). Cancellation is checked between
+groups: calls that never started are reported as `E_CANCELLED` results so their
+cards resolve, and the transcript is left alone — a cancelled turn does not
+continue.
 
 ### Configuration
 

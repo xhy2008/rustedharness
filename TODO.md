@@ -1,5 +1,30 @@
 # TODO / 交接文档（2026-11-08）
 
+## 已完成：`await` 可以并行（2026-11-30）
+
+以前 `await` 一律是屏障，同一条消息里等两个后台进程 = 串行等两份时间。现在按调用判断：
+
+- **不带 `input`**（`input` 缺省或空串）：只是读另一个进程的屏幕，和别的 `await`、和
+  `read`/`grep`/`glob` 同一个组。
+- **带 `input`**：往别人的终端里打字，那个程序可能因此改工作区，所以仍然单独成组。
+
+`Tool::concurrent(&args)` 就是这么回答的（`crates/core/src/tools/shell_tool.rs`）。空串也算等待，
+因为一个字节都没写。
+
+测试两处，都做过变异验证（把 `concurrent` 删掉两处都红）：
+
+| 测试 | 断言 |
+| --- | --- |
+| `agent::tests::the_batch_plan_serialises_anything_that_can_write`（扩了一段） | `[await, read, await, await+input, await+""]` → `[[0,1,2],[3],[4]]` |
+| `agent::tests::two_awaits_wait_side_by_side` | 两个 `sleep 0.5` 的进程一起等，耗时 < 850 ms；串行时是 701+/1010 ms 级别 |
+
+写测试时踩到两个坑，记下来：`serde` 对 `Option<T>` 字段**缺键就是 None**（不用
+`#[serde(default)]`），所以 `await {"pid":7}` 合法——先用一个临时的 probe 测试问出这个事实，
+再把它换成真测试；另外 `str.replace` 留了一行孤立的文档注释，`clippy` 报
+"empty line after outer attribute"，已清。
+
+schema 一个字没改（`await` 的描述仍是原文），所以不需要重新量 prompt token。
+
 ## 已完成：全仓清扫——死代码、死分支、一个真 bug（2026-11-30）
 
 做了一次“从头看一遍”的清扫，只改有依据的东西，结论都写在这里。

@@ -145,6 +145,19 @@ impl Tool for AwaitTool {
         schema_of::<AwaitArgs>()
     }
 
+    /// Waiting is a read of another process's screen, so two waits belong in
+    /// the same batch; typing into a terminal is not, because the process on
+    /// the other end may react by changing the workspace. `None` and `Some` are
+    /// decided per call here, so a message that types into one shell is split
+    /// even when it also waits on another. An empty `input` types nothing, so
+    /// it is a wait like any other.
+    fn concurrent(&self, args: &Value) -> bool {
+        match serde_json::from_value::<AwaitArgs>(args.clone()) {
+            Ok(args) => args.input.as_deref().unwrap_or("").is_empty(),
+            Err(_) => false,
+        }
+    }
+
     fn spills_long_output(&self) -> bool {
         true
     }
@@ -192,5 +205,26 @@ impl Tool for AwaitTool {
             "sent_bytes": sent,
             "stats": outcome.stats,
         })))
+    }
+}
+
+#[cfg(test)]
+mod batch {
+    use super::*;
+    use serde_json::json;
+
+    /// Waiting is a read of another process's screen, so it may share a batch;
+    /// typing into one may change the workspace, so it may not. The schema only
+    /// requires `pid`, so this classification has to survive arguments that
+    /// leave the optional fields out - and `input: ""` types nothing, which
+    /// makes it a wait like any other.
+    #[test]
+    fn waiting_shares_a_batch_and_typing_does_not() {
+        let tool = AwaitTool;
+        assert!(tool.concurrent(&json!({ "pid": 7 })));
+        assert!(tool.concurrent(&json!({ "pid": 7, "timeout_ms": 0 })));
+        assert!(tool.concurrent(&json!({ "pid": 7, "input": "" })));
+        assert!(!tool.concurrent(&json!({ "pid": 7, "input": "y\r" })));
+        assert!(!tool.concurrent(&json!({ "nonsense": true })));
     }
 }

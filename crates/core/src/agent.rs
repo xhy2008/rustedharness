@@ -2104,6 +2104,48 @@ mod tests {
         agent.shutdown().await;
     }
 
+    /// Two waits in one message wait side by side: the batch runner joins a
+    /// group, it does not queue it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_awaits_wait_side_by_side() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = Agent::with_backend(
+            test_config(dir.path()),
+            dir.path().to_path_buf(),
+            tx,
+            Arc::new(Scripted::new(Vec::new())),
+        )
+        .await
+        .unwrap();
+        let ctx = agent.ctx.read().unwrap().clone();
+        let registry = agent.tools.read().unwrap().clone();
+        let first = ctx.proc.spawn_background("sleep 0.5").unwrap();
+        let second = ctx.proc.spawn_background("sleep 0.5").unwrap();
+        let calls = vec![
+            prepared("await", json!({ "pid": first.pid, "timeout_ms": 5000 })),
+            prepared("await", json!({ "pid": second.pid, "timeout_ms": 5000 })),
+        ];
+        let started = Instant::now();
+        let outputs = registry
+            .run_batch(&ctx, &calls, &CancellationToken::new())
+            .await;
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(850),
+            "two 500ms waits took {elapsed:?}: they ran one after the other"
+        );
+        assert_eq!(outputs.len(), 2);
+        assert!(
+            outputs
+                .iter()
+                .all(|output| output.as_ref().is_some_and(|output| !output.is_error)),
+            "both waits finished: {outputs:?}"
+        );
+        agent.shutdown().await;
+    }
+
     /// Without a language server there is nothing to diagnose, so the write
     /// result must not carry a diagnostics section - not even a heading. A
     /// heading that says "no diagnostics" claims a check nobody ran.
@@ -2530,6 +2572,20 @@ mod tests {
             prepared("lsp", json!({ "op": "install", "server": "rust-analyzer" })),
         ];
         assert_eq!(registry.plan(&writing), vec![vec![0], vec![1], vec![2]]);
+        // Waiting is a read of another process's screen, so waits share a group
+        // with each other and with reads; typing into a terminal is not.
+        let waiting = vec![
+            prepared("await", json!({ "pid": 1, "timeout_ms": 0 })),
+            prepared("read", json!({ "path": "a.txt" })),
+            prepared("await", json!({ "pid": 2 })),
+            prepared("await", json!({ "pid": 3, "input": "y\r" })),
+            prepared("await", json!({ "pid": 4, "input": "" })),
+        ];
+        assert_eq!(
+            registry.plan(&waiting),
+            vec![vec![0, 1, 2], vec![3], vec![4]],
+            "a wait may share; a keystroke may not (an empty one types nothing)"
+        );
         agent.shutdown().await;
     }
 }
