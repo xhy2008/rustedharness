@@ -11,7 +11,7 @@ fn main() {
         eprintln!(
             "rustedharness-gui was built without the `desktop` feature.\n\
              Use `cargo run -p rustedharness-gui --features desktop`, or use the\n\
-             TUI (`rustedharness`) or web UI (`rustedharness serve`)."
+             TUI (`rustedharness`) or web UI (`rustedharness-web`)."
         );
     }
 }

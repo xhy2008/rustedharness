@@ -996,7 +996,11 @@ mod tests {
             None,
         );
         let handle = reg.spawn_background("true").unwrap();
-        let _ = reg.await_process(handle.pid, Some(5_000)).await.unwrap();
+        let done = reg.await_process(handle.pid, Some(30_000)).await.unwrap();
+        assert_eq!(
+            done.status, "exited",
+            "setup process did not finish: {done:?}"
+        );
         let err = reg.send(handle.pid, b"x").unwrap_err();
         assert_eq!(err.code(), "E_PROCESS_EXITED");
         let err = reg.send(9_999_999, b"x").unwrap_err();

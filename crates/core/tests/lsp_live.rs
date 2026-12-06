@@ -157,3 +157,88 @@ async fn restart_replaces_the_server_and_it_answers_again() {
     assert!(wait_ready().await < Duration::from_secs(120));
     hub.shutdown_all().await;
 }
+
+/// Hover must return the server's MarkupContent, not an empty fallback.
+#[tokio::test]
+#[ignore = "needs rust-analyzer on PATH; run on demand"]
+async fn rust_analyzer_answers_hover() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("probe");
+    let lib = project(&cwd);
+    let config = rustedharness_core::config::Config::default();
+    let hub = LspHub::new(cwd.clone(), &config.lsp, None);
+    let query = || LspQuery {
+        op: LspOp::Hover,
+        server: None,
+        path: lib.clone(),
+        line: 1,
+        column: 8,
+        symbol: None,
+        apply: false,
+        timeout_ms: 15_000,
+        limit: 20,
+    };
+    let started = Instant::now();
+    loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "hover never worked"
+        );
+        let result = hub.answer(query()).await.unwrap();
+        println!(
+            "[{:>6}ms] {} {:?}",
+            started.elapsed().as_millis(),
+            result.match_kind,
+            result.warmup_hint
+        );
+        if result.match_kind == "lsp-precise" && !result.text.contains("no hover") {
+            println!("hover: {}", result.text);
+            assert!(result.text.contains("helper") || result.text.contains("u32"));
+            hub.shutdown_all().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// A precise "nothing here" from the server must not become a name-based
+/// guess. `call_hierarchy` used to turn the empty prepare result into an error,
+/// which the supervisor then reported as a degraded L0 answer.
+#[tokio::test]
+#[ignore = "needs rust-analyzer on PATH; run on demand"]
+async fn rust_analyzer_empty_call_hierarchy_stays_precise() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().join("probe");
+    let lib = project(&cwd);
+    let config = rustedharness_core::config::Config::default();
+    let hub = LspHub::new(cwd.clone(), &config.lsp, None);
+    let query = || LspQuery {
+        op: LspOp::CallHierarchy,
+        server: None,
+        path: lib.clone(),
+        line: 4,
+        column: 1,
+        symbol: None,
+        apply: false,
+        timeout_ms: 15_000,
+        limit: 20,
+    };
+    let started = Instant::now();
+    loop {
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "server never became ready"
+        );
+        let result = hub.answer(query()).await.unwrap();
+        if result.match_kind == "lsp-precise" {
+            assert!(
+                result.text.contains("no call hierarchy item"),
+                "{}",
+                result.text
+            );
+            hub.shutdown_all().await;
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}

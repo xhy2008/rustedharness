@@ -18,3 +18,7 @@ The render came back on an opaque near-white background, so the background was
 flood-filled to transparency, the subject cropped to its bounding box, and the
 result padded and resized. `icon.png` (1024 px) is the master; the size-specific
 PNGs and `icon.ico` are derived from it.
+
+`app.rc` is the shared Windows resource script: `crates/cli` and `crates/web`
+compile it in their build scripts, while Tauri embeds `icon.ico` for the desktop
+binary.

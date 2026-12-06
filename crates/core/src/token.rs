@@ -19,6 +19,9 @@ pub struct UsageTracker {
 #[derive(Debug, Default)]
 struct Inner {
     last: Option<Usage>,
+    /// Sum of every provider report in this session, not just the last one.
+    input_tokens: u64,
+    output_tokens: u64,
     cost_usd: f64,
     cost_seen: bool,
 }
@@ -32,6 +35,8 @@ impl UsageTracker {
     pub fn record(&self, usage: &Usage) -> Usage {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.last = Some(*usage);
+        inner.input_tokens += usage.prompt_tokens;
+        inner.output_tokens += usage.completion_tokens;
         if let Some(cost) = usage.cost_usd {
             inner.cost_usd += cost;
             inner.cost_seen = true;
@@ -44,9 +49,17 @@ impl UsageTracker {
     /// Resuming must not invent numbers, but it must not forget them either:
     /// the last usage the provider reported still describes the context being
     /// restored, and the cost total belongs to the session, not to the process.
-    pub fn restore(&self, usage: Usage, cost_usd: Option<f64>) {
+    pub fn restore(
+        &self,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.last = Some(usage);
+        inner.input_tokens = input_tokens;
+        inner.output_tokens = output_tokens;
         if let Some(cost) = cost_usd {
             inner.cost_usd = cost;
             inner.cost_seen = true;
@@ -56,11 +69,35 @@ impl UsageTracker {
     /// Replace the meters with what a rewritten session file now says. Unlike
     /// `restore`, a missing total clears the cost instead of keeping the old
     /// one: the turns that spent it are gone.
-    pub fn reset_to(&self, usage: Option<Usage>, cost_usd: Option<f64>) {
+    pub fn reset_to(
+        &self,
+        usage: Option<Usage>,
+        cost_usd: Option<f64>,
+        input_tokens: u64,
+        output_tokens: u64,
+    ) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.last = usage;
+        inner.input_tokens = input_tokens;
+        inner.output_tokens = output_tokens;
         inner.cost_usd = cost_usd.unwrap_or(0.0);
         inner.cost_seen = cost_usd.is_some();
+    }
+
+    /// Prompt tokens spent over the whole session.
+    pub fn input_tokens(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .input_tokens
+    }
+
+    /// Completion tokens spent over the whole session.
+    pub fn output_tokens(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .output_tokens
     }
 
     /// Accumulated provider-reported cost, or None if no report ever carried
@@ -137,6 +174,8 @@ mod tests {
         };
         tracker.record(&second);
         assert_eq!(tracker.last(), Some(second));
+        assert_eq!(tracker.input_tokens(), 520);
+        assert_eq!(tracker.output_tokens(), 50);
         assert_eq!(tracker.context_tokens(), 420);
     }
 

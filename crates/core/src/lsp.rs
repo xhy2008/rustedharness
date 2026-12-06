@@ -496,9 +496,13 @@ fn installed(spec: &ServerSpec) -> Option<(String, PathBuf)> {
         .flatten()
         .filter(|entry| entry.path().is_dir())
         .filter_map(|entry| {
-            let binary = entry.path().join(exe_name(spec.binary));
             let version = entry.file_name().to_string_lossy().into_owned();
-            binary.is_file().then_some((version, binary))
+            // Archives from different projects place the binary at the root or
+            // under a folder (clangd ships `clangd_<version>/bin/clangd`).
+            // Finding it here is what lets a later run reuse the download.
+            find_extracted_binary(&entry.path(), spec.binary)
+                .ok()
+                .map(|binary| (version, binary))
         })
         .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0));
@@ -891,6 +895,7 @@ impl LspHub {
         if client.is_warming() {
             self.set_state(language, "warming", None);
         } else {
+            client.mark_ready();
             self.set_state(language, "running", None);
         }
     }
@@ -909,6 +914,7 @@ impl LspHub {
             if client.is_warming() {
                 continue;
             }
+            client.mark_ready();
             let was_warming = self
                 .states
                 .lock()
@@ -972,7 +978,7 @@ impl LspHub {
         if self.resolve_command(spec).is_none() {
             return;
         }
-        let _ = self.ensure_client(&language).await;
+        let _ = self.ensure_client(&language, false).await;
     }
 
     /// Compare every installed server with the newest published release and
@@ -1070,8 +1076,8 @@ impl LspHub {
                 format!("unknown language server `{server_id}`"),
             )
         })?;
-        if let Some(command) = self.resolve_command(spec) {
-            return Ok(command);
+        if let Some((_, path)) = installed(spec) {
+            return Ok(path);
         }
         self.download_server(spec).await
     }
@@ -1088,7 +1094,10 @@ impl LspHub {
         self.download_server(spec).await
     }
 
-    /// Resolution chain: explicit config override -> PATH -> local cache.
+    /// Resolution chain: explicit config override -> local cache -> PATH. The
+    /// cache wins over PATH because a harness-managed download is known to be
+    /// runnable; a PATH entry may be a rustup proxy whose component was never
+    /// installed, which only fails when the server is spawned.
     fn resolve_command(&self, spec: &ServerSpec) -> Option<PathBuf> {
         if let Some(over) = self.config.servers.get(spec.language) {
             let p = PathBuf::from(over);
@@ -1102,10 +1111,10 @@ impl LspHub {
                 return Some(p);
             }
         }
-        if let Ok(p) = which::which(spec.command) {
-            return Some(p);
+        if let Some((_, path)) = installed(spec) {
+            return Some(path);
         }
-        installed(spec).map(|(_, path)| path)
+        which::which(spec.command).ok()
     }
 
     /// Decide what to download. The newest release is used unless
@@ -1179,7 +1188,7 @@ impl LspHub {
         })
     }
 
-    async fn ensure_client(&self, language: &str) -> Option<Arc<LspClient>> {
+    async fn ensure_client(&self, language: &str, allow_download: bool) -> Option<Arc<LspClient>> {
         if !self.config.enabled {
             return None;
         }
@@ -1191,43 +1200,28 @@ impl LspHub {
             }
             clients.remove(language);
         }
-        let Some(command) = self.resolve_command(spec) else {
-            // Attempt verified auto-download.
-            if self.config.auto_download {
-                match self.download_server(spec).await {
-                    Ok(path) => match self.spawn_and_init(spec, &path).await {
-                        Ok(client) => {
-                            clients.insert(language.to_string(), client.clone());
-                            self.mark_started(language, &client);
-                            return Some(client);
-                        }
-                        Err(err) => {
-                            self.set_state(language, "degraded", Some(err.to_string()));
-                            return None;
-                        }
-                    },
-                    Err(err) => {
-                        // Silently degrading here is how an install that never
-                        // happened looked like a hang.
-                        self.set_state(language, "absent", Some(err.to_string()));
-                        self.emit(HarnessEvent::Notice {
-                            level: "warning".to_string(),
-                            message: format!(
-                                "could not install {} automatically: {}",
-                                spec.id, err
-                            ),
-                        });
-                    }
+        let mut command = match self.resolve_command(spec) {
+            Some(command) => command,
+            None => {
+                if !allow_download || !self.config.auto_download {
+                    self.set_state(
+                        language,
+                        "absent",
+                        Some(format!("server not found; {}", spec.install_hint)),
+                    );
+                    return None;
                 }
-            } else {
-                self.set_state(
-                    language,
-                    "absent",
-                    Some(format!("server not found; {}", spec.install_hint)),
-                );
+                self.auto_download(spec).await?
             }
-            return None;
         };
+
+        // A PATH hit can be a rustup proxy whose component was never installed,
+        // or a stale build. When auto-download is on and nothing is cached yet,
+        // replace it with a harness-managed copy once instead of retrying a
+        // command that cannot start.
+        let configured = self.config.servers.contains_key(spec.language)
+            || self.config.servers.contains_key(spec.id);
+        let mut downloaded = installed(spec).is_some();
 
         let mut attempt = 0u32;
         loop {
@@ -1249,6 +1243,14 @@ impl LspHub {
                     return Some(client);
                 }
                 Err(err) => {
+                    if allow_download && !downloaded && !configured && self.config.auto_download {
+                        downloaded = true;
+                        if let Some(path) = self.auto_download(spec).await {
+                            command = path;
+                            continue;
+                        }
+                        return None;
+                    }
                     attempt += 1;
                     let restarts = self.bump_restart(language);
                     self.set_state(language, "degraded", Some(err.to_string()));
@@ -1257,6 +1259,22 @@ impl LspHub {
                     }
                     tokio::time::sleep(Duration::from_millis(250 * u64::from(restarts))).await;
                 }
+            }
+        }
+    }
+
+    /// Download a server for automatic use, reporting a failed attempt instead
+    /// of turning it into a silent missing-server state.
+    async fn auto_download(&self, spec: &ServerSpec) -> Option<PathBuf> {
+        match self.download_server(spec).await {
+            Ok(path) => Some(path),
+            Err(err) => {
+                self.set_state(spec.language, "absent", Some(err.to_string()));
+                self.emit(HarnessEvent::Notice {
+                    level: "warning".to_string(),
+                    message: format!("could not install {} automatically: {}", spec.id, err),
+                });
+                None
             }
         }
     }
@@ -1468,7 +1486,7 @@ impl LspHub {
 
     async fn client_for_path(&self, path: &Path) -> Option<(Arc<LspClient>, bool)> {
         let language = language_for_path(path)?;
-        let client = self.ensure_client(language).await?;
+        let client = self.ensure_client(language, true).await?;
         let warmup = client.is_warming();
         Some((client, warmup))
     }
@@ -1513,7 +1531,7 @@ impl LspHub {
         let Some(language) = language_for_path(path) else {
             return Diagnostics::Unavailable;
         };
-        let Some(client) = self.ensure_client(language).await else {
+        let Some(client) = self.ensure_client(language, true).await else {
             return Diagnostics::Unavailable;
         };
         let Some(items) = client.file_diagnostics(path, language, timeout_ms).await else {
@@ -1637,9 +1655,9 @@ impl LspHub {
                 ),
             )
         })?;
-        if let Some(path) = self.resolve_command(spec) {
+        if let Some((version, path)) = installed(spec) {
             return Ok(format!(
-                "{} is already available at {}",
+                "{} {version} is already installed at {}",
                 spec.id,
                 path.display()
             ));
@@ -1663,7 +1681,7 @@ impl LspHub {
         let version = installed(spec)
             .map(|(version, _)| version)
             .unwrap_or_else(|| "-".to_string());
-        if self.ensure_client(spec.language).await.is_none() {
+        if self.ensure_client(spec.language, true).await.is_none() {
             return Err(HarnessError::tool(
                 "E_LSP_SPAWN",
                 format!(
@@ -1703,7 +1721,7 @@ impl LspHub {
         if let Some(client) = previous {
             client.shutdown().await;
         }
-        match self.ensure_client(spec.language).await {
+        match self.ensure_client(spec.language, true).await {
             Some(client) => Ok(format!(
                 "restarted {} (pid {}, {}); it is {}",
                 spec.id,
@@ -1924,10 +1942,16 @@ impl LspHub {
                     _ => Vec::new(),
                 };
                 if items.is_empty() {
-                    return Err(HarnessError::tool(
-                        "E_LSP_NO_RESULT",
-                        "no call hierarchy item at position",
-                    ));
+                    // The server answered precisely: this position has no
+                    // callable item. Falling back to the name index would
+                    // invent a result the language server explicitly denied.
+                    return Ok(LspAnswer {
+                        match_kind: "lsp-precise",
+                        text: "no call hierarchy item at position".to_string(),
+                        warmup_hint: None,
+                        raw: prepared,
+                        applied: Vec::new(),
+                    });
                 }
                 let item = items[0].clone();
                 let incoming = client
@@ -2100,6 +2124,9 @@ pub struct LspClient {
     /// Open `$/progress` windows (token -> title). rust-analyzer reports its
     /// index there, which is the only honest "not ready yet" signal we get.
     progress: Arc<Mutex<HashMap<String, String>>>,
+    /// Sticky: once the startup warm-up ended, later background progress does
+    /// not turn every query back into the name-based fallback.
+    warmup_done: AtomicBool,
 }
 
 /// How many stderr lines to keep for error messages.
@@ -2206,6 +2233,7 @@ impl LspClient {
             last_used: Mutex::new(now),
             stderr_tail,
             progress: progress.clone(),
+            warmup_done: AtomicBool::new(false),
         });
 
         // Reader loop.
@@ -2237,11 +2265,20 @@ impl LspClient {
     }
 
     pub fn is_warming(&self) -> bool {
+        if self.warmup_done.load(Ordering::Relaxed) {
+            return false;
+        }
         if Instant::now() < self.ready_at {
             return true;
         }
         // rust-analyzer spends most of its start-up reporting index progress.
         !self.progress.lock().unwrap().is_empty() && self.spawned_at.elapsed() < WARMUP_CEILING
+    }
+
+    /// The initial warm-up is over; later `$/progress` windows (background
+    /// indexing, cargo checks) must not disable precise lookups again.
+    pub fn mark_ready(&self) {
+        self.warmup_done.store(true, Ordering::Relaxed);
     }
 
     /// Titles of the work the server is still doing, for user-facing hints.
@@ -2714,32 +2751,23 @@ fn format_hover(value: &Value) -> String {
         match v {
             Value::String(s) => s.clone(),
             Value::Object(map) => {
-                if let Some(value) = map.get("value").and_then(Value::as_str) {
-                    value.to_string()
-                } else if let Some(language) = map.get("language").and_then(Value::as_str) {
-                    format!(
-                        "```{language}\n{}\n```",
-                        map.get("value").and_then(Value::as_str).unwrap_or("")
-                    )
-                } else {
-                    v.to_string()
-                }
-            }
-            Value::Array(items) => {
-                if let Some(first) = items.first() {
-                    if first.get("language").is_some() {
-                        format!(
-                            "```{}\n{}\n```",
-                            first.get("language").and_then(Value::as_str).unwrap_or(""),
-                            first.get("value").and_then(Value::as_str).unwrap_or("")
-                        )
-                    } else {
-                        format!(" {}", render(first))
+                // MarkupContent is `{kind, value}`; MarkedString is
+                // `{language, value}`. Both are rendered, and a language gets a
+                // fence even when it arrives without the MarkupContent kind.
+                let text = map.get("value").and_then(Value::as_str).unwrap_or("");
+                match map.get("language").and_then(Value::as_str) {
+                    Some(language) if !language.is_empty() => {
+                        format!("```{language}\n{text}\n```")
                     }
-                } else {
-                    String::new()
+                    _ => text.to_string(),
                 }
             }
+            Value::Array(items) => items
+                .iter()
+                .map(render)
+                .filter(|text| !text.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
             _ => v.to_string(),
         }
     }
@@ -3456,6 +3484,27 @@ mod tests {
         let out = extract_archive(&buf, ArchiveKind::Zip, dir.path(), "server").unwrap();
         assert!(out.ends_with("nested/bin/server"));
         assert_eq!(std::fs::read_to_string(out).unwrap(), "#!/bin/sh\n");
+    }
+
+    #[test]
+    fn hover_content_is_rendered_in_full() {
+        let markup = json!({ "contents": { "kind": "markdown", "value": "docs" } });
+        assert_eq!(format_hover(&markup), "docs");
+
+        let marked = json!({
+            "contents": [
+                { "language": "rust", "value": "fn x()" },
+                "more docs"
+            ]
+        });
+        let text = format_hover(&marked);
+        assert!(text.contains("```rust\nfn x()\n```"), "{text}");
+        assert!(text.contains("more docs"), "{text}");
+
+        assert_eq!(
+            format_hover(&json!({ "contents": [] })),
+            "no hover information"
+        );
     }
 
     #[test]

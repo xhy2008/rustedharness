@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 use similar::TextDiff;
 
@@ -14,18 +14,52 @@ use crate::tools::{append_diagnostics, parse_args, schema_of, Tool, ToolContext,
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PatchFileArgs {
     pub path: String,
-    /// First line of the range.
+    /// First line of the range, inclusive (`12#AB` as printed by `read`).
     pub pos: String,
-    /// Last line of the range, inclusive.
+    /// Last line of the range, inclusive; same as `pos` for a one-line change.
     pub end: String,
+    /// Replacement content, one entry per line; empty deletes. To insert after
+    /// the range, repeat its last line as the first entry, then add new lines.
     pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 pub struct PatchArgs {
+    /// One entry per change; the same path may repeat in any order. A JSON
+    /// string containing the array is also accepted.
+    #[serde(deserialize_with = "files_from_json")]
     pub files: Vec<PatchFileArgs>,
     /// Validate and produce a diff; nothing is written.
     pub dry_run: Option<bool>,
+}
+
+/// Accept `files` as an array, a single object, or a JSON string containing
+/// either. Weak models often stringify a nested array; rejecting that turns a
+/// correct edit into an `E_INVALID_ARGUMENT` retry loop.
+fn files_from_json<'de, D>(deserializer: D) -> std::result::Result<Vec<PatchFileArgs>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    files_from_value(value).map_err(serde::de::Error::custom)
+}
+
+fn files_from_value(value: Value) -> std::result::Result<Vec<PatchFileArgs>, String> {
+    let value = match value {
+        Value::String(text) => {
+            serde_json::from_str(&text).map_err(|error| format!("invalid `files` JSON: {error}"))?
+        }
+        other => other,
+    };
+    match value {
+        Value::Array(_) => {
+            serde_json::from_value(value).map_err(|error| format!("invalid `files` array: {error}"))
+        }
+        Value::Object(_) => serde_json::from_value(value)
+            .map(|file| vec![file])
+            .map_err(|error| format!("invalid `files` entry: {error}")),
+        _ => Err("`files` must be an array or a JSON string containing one".to_string()),
+    }
 }
 
 pub struct PatchTool;
@@ -40,13 +74,17 @@ impl Tool for PatchTool {
         "Change a file by line: {files: [{path, pos, end, lines}], dry_run?}. Address the \
          lines `read` printed; never retype the old text.\n\
          - pos/end: first and last line, inclusive, each with its anchor (`12#AB`, the \
-         part before `|`) or a bare number. One-line change: repeat the same line.\n\
-         - lines: new content, one entry per line, exactly as it should appear. No \
-         `12#AB|` prefix, no diff markers. `[]` deletes the range.\n\
-         - files: one entry per change; the same path may repeat (bottom-up, all or \
+         part before `|`) or a bare number. A one-line change uses the same value for both.\n\
+         - lines: the new content for pos..=end, one entry per line, exactly as it should \
+         appear. No `12#AB|` prefix, no diff markers. `[]` deletes the range.\n\
+         - Insert after line 12: repeat line 12 as the first entry, then add the new \
+         line(s).\n\
+         - files: one entry per change; the same path may repeat in any order (all or \
          nothing).\n\
          Every entry is checked against the file on disk before any write: a stale anchor \
-         rejects the whole call (E_STALE_ANCHOR, fresh table returned).\n\
+         rejects the whole call (E_STALE_ANCHOR, fresh table and suggestions returned). If \
+         identical lines share an anchor, the nearest occurrence wins; an exact tie is \
+         stale.\n\
          Example, insert a line after line 12 (repeat line 12, then the new line):\n\
          {\"files\":[{\"path\":\"src/a.rs\",\"pos\":\"12#AB\",\"end\":\"12#AB\",\"lines\":[\"<line 12 as read>\",\"// new line\"]}]}"
             .to_string()
@@ -288,6 +326,157 @@ pub struct Applied {
     pub lines_removed: usize,
 }
 
+#[derive(Debug)]
+enum AnchorHit {
+    NoAnchor,
+    Exact(usize),
+    Moved(usize),
+    Missing(Vec<usize>),
+}
+
+fn anchor_hit(spec: &PosSpec, anchors: &[String]) -> AnchorHit {
+    let Some(expected) = spec.anchor.as_ref() else {
+        return AnchorHit::NoAnchor;
+    };
+    let candidates: Vec<usize> = anchors
+        .iter()
+        .enumerate()
+        .filter(|(_, anchor)| *anchor == expected)
+        .map(|(index, _)| index + 1)
+        .collect();
+    if candidates.is_empty() {
+        return AnchorHit::Missing(candidates);
+    }
+    if spec.line >= 1 && spec.line <= anchors.len() && &anchors[spec.line - 1] == expected {
+        return AnchorHit::Exact(spec.line);
+    }
+    if candidates.len() == 1 {
+        return AnchorHit::Moved(candidates[0]);
+    }
+    // Identical lines share an anchor, but their line numbers usually still
+    // tell them apart: an insertion above shifts the whole file by one. Pick
+    // the nearest occurrence unless two are equally close, in which case the
+    // choice is genuinely ambiguous.
+    let nearest = candidates
+        .iter()
+        .copied()
+        .min_by_key(|line| line.abs_diff(spec.line))
+        .expect("candidates is not empty");
+    let distance = nearest.abs_diff(spec.line);
+    let tied = candidates
+        .iter()
+        .filter(|line| line.abs_diff(spec.line) == distance)
+        .count();
+    if tied == 1 {
+        AnchorHit::Moved(nearest)
+    } else {
+        AnchorHit::Missing(candidates)
+    }
+}
+
+/// Resolve line drift for one change, returning the inclusive line range. If
+/// only one endpoint carries an anchor, the same delta is applied to the other
+/// endpoint so the range keeps its size.
+fn resolve_range(
+    change: &Change,
+    anchors: &[String],
+    lines: &[String],
+    width: usize,
+) -> Result<(usize, usize)> {
+    let pos_hit = anchor_hit(&change.pos, anchors);
+    let end_hit = anchor_hit(&change.end, anchors);
+    let pos_line = match &pos_hit {
+        AnchorHit::NoAnchor => change.pos.line,
+        AnchorHit::Exact(line) | AnchorHit::Moved(line) => *line,
+        AnchorHit::Missing(candidates) => {
+            return Err(stale_error(
+                change,
+                &change.pos,
+                candidates,
+                anchors,
+                lines,
+                width,
+            ))
+        }
+    };
+    let end_line = match &end_hit {
+        AnchorHit::NoAnchor => change.end.line,
+        AnchorHit::Exact(line) | AnchorHit::Moved(line) => *line,
+        AnchorHit::Missing(candidates) => {
+            return Err(stale_error(
+                change,
+                &change.end,
+                candidates,
+                anchors,
+                lines,
+                width,
+            ))
+        }
+    };
+    let shift = |line: usize, delta: isize| (line as isize + delta).max(1) as usize;
+    let (pos_line, end_line) = match (&pos_hit, &end_hit) {
+        (AnchorHit::Moved(_), AnchorHit::NoAnchor) => (
+            pos_line,
+            shift(
+                change.end.line,
+                pos_line as isize - change.pos.line as isize,
+            ),
+        ),
+        (AnchorHit::NoAnchor, AnchorHit::Moved(_)) => (
+            shift(
+                change.pos.line,
+                end_line as isize - change.end.line as isize,
+            ),
+            end_line,
+        ),
+        _ => (pos_line, end_line),
+    };
+    Ok((pos_line, end_line))
+}
+
+fn stale_error(
+    change: &Change,
+    spec: &PosSpec,
+    candidates: &[usize],
+    anchors: &[String],
+    lines: &[String],
+    width: usize,
+) -> HarnessError {
+    let (lo, hi) = anchor_window(&change.pos, Some(&change.end), lines.len());
+    let actual = spec
+        .line
+        .checked_sub(1)
+        .and_then(|index| anchors.get(index))
+        .cloned();
+    let content = spec
+        .line
+        .checked_sub(1)
+        .and_then(|index| lines.get(index))
+        .cloned();
+    HarnessError::tool_details(
+        "E_STALE_ANCHOR",
+        "one or more anchors no longer match the file; the whole batch was rejected and \
+         nothing was written. The line may have changed, or an identical line makes the \
+         anchor ambiguous. Re-read the file, or address one of the suggested `line#anchor` \
+         positions below.",
+        json!({
+            "stale": [{
+                "line": spec.line,
+                "expected": spec.anchor,
+                "actual": actual,
+                "content": content,
+                "candidates": candidates,
+                "suggestions": candidates.iter().map(|line| format!(
+                    "{}#{}",
+                    line,
+                    spec.anchor.as_deref().unwrap_or_default()
+                )).collect::<Vec<_>>(),
+            }],
+            "anchors": anchor_block(lines, lo, hi, width).2,
+        }),
+    )
+}
+
 /// Pure batch-validation + application, also used by the unit tests.
 pub fn apply_changes(original: &str, changes: &[Change], width: usize) -> Result<Applied> {
     let crlf = original.contains("\r\n");
@@ -302,11 +491,18 @@ pub fn apply_changes(original: &str, changes: &[Change], width: usize) -> Result
         return Err(HarnessError::tool("E_INVALID_PATCH", "no changes supplied"));
     }
 
+    // A stale line number with a still-present, unique anchor is line drift
+    // (an insertion above it), not a stale edit. Resolve those positions before
+    // validating the batch; only an anchor that disappeared or is ambiguous is
+    // a real E_STALE_ANCHOR.
+    let mut resolved = Vec::with_capacity(changes.len());
+    for change in changes {
+        resolved.push(resolve_range(change, &anchors, &original_lines, width)?);
+    }
+
     let mut min_touched = usize::MAX;
     let mut max_touched = 0usize;
-    for (index, change) in changes.iter().enumerate() {
-        let start = change.pos.line;
-        let end = change.end.line;
+    for (index, (start, end)) in resolved.iter().copied().enumerate() {
         if total == 0 {
             return Err(HarnessError::tool(
                 "E_INVALID_PATCH",
@@ -332,44 +528,17 @@ pub fn apply_changes(original: &str, changes: &[Change], width: usize) -> Result
             ));
         }
 
-        // Anchor validation against the frozen pre-edit snapshot.
-        let mut stale = Vec::new();
-        for spec in [&change.pos, &change.end] {
-            if let Some(expected) = &spec.anchor {
-                let actual = &anchors[spec.line - 1];
-                if actual != expected {
-                    stale.push(json!({
-                        "line": spec.line,
-                        "expected": expected,
-                        "actual": actual,
-                        "content": original_lines[spec.line - 1],
-                    }));
-                }
-            }
-        }
-        if !stale.is_empty() {
-            let (lo, hi) = anchor_window(&change.pos, Some(&change.end), total);
-            return Err(HarnessError::tool_details(
-                "E_STALE_ANCHOR",
-                "one or more anchors no longer match the file; the whole batch was rejected and \
-                 nothing was written. Re-read the file and use the anchors below.",
-                json!({
-                    "stale": stale,
-                    "anchors": anchor_block(&original_lines, lo, hi, width).2,
-                }),
-            ));
-        }
-
         min_touched = min_touched.min(start);
         max_touched = max_touched.max(end);
     }
 
     // Two changes that touch the same line cannot both be applied to the same
     // snapshot; the second one would silently undo the first.
-    let mut spans: Vec<(usize, usize, usize)> = changes
+    let mut spans: Vec<(usize, usize, usize)> = resolved
         .iter()
+        .copied()
         .enumerate()
-        .map(|(i, change)| (change.pos.line, change.end.line, i))
+        .map(|(i, (start, end))| (start, end, i))
         .collect();
     spans.sort();
     for pair in spans.windows(2) {
@@ -386,12 +555,14 @@ pub fn apply_changes(original: &str, changes: &[Change], width: usize) -> Result
 
     let mut new_lines = original_lines.clone();
     // Bottom-up: a change below never invalidates the line numbers of a change
-    // above it.
-    for change in changes.iter().rev() {
-        new_lines.splice(
-            change.pos.line - 1..change.end.line,
-            change.lines.iter().cloned(),
-        );
+    // above it. Sort instead of trusting the caller's order: models naturally
+    // write top-down and sometimes bottom-up, and both must work.
+    let mut order: Vec<usize> = (0..changes.len()).collect();
+    order.sort_by(|a, b| resolved[*b].cmp(&resolved[*a]));
+    for index in order {
+        let (start, end) = resolved[index];
+        let change = &changes[index];
+        new_lines.splice(start - 1..end, change.lines.iter().cloned());
     }
 
     let changed = new_lines != original_lines;
@@ -504,6 +675,27 @@ mod tests {
     }
 
     const SRC: &str = "one\ntwo\nthree\nfour\nfive\n";
+
+    #[test]
+    fn files_accept_a_json_string_and_a_single_object() {
+        let entry = json!({
+            "path": "a.rs",
+            "pos": "1",
+            "end": "1",
+            "lines": ["pub fn a() {}"]
+        });
+        let args: PatchArgs =
+            serde_json::from_value(json!({ "files": entry.to_string() })).unwrap();
+        assert_eq!(args.files.len(), 1);
+        assert_eq!(args.files[0].path, "a.rs");
+        assert_eq!(args.files[0].lines, ["pub fn a() {}"]);
+
+        let args: PatchArgs = serde_json::from_value(json!({ "files": entry })).unwrap();
+        assert_eq!(args.files.len(), 1);
+
+        let err = serde_json::from_value::<PatchArgs>(json!({ "files": "not json" })).unwrap_err();
+        assert!(err.to_string().contains("files"), "{err}");
+    }
 
     #[test]
     fn replace_single_line() {
@@ -649,21 +841,87 @@ mod tests {
         assert_eq!(err.code(), "E_STALE_ANCHOR");
     }
 
-    /// Moving a line without changing it must break the anchor that was taken
-    /// at its old number: that drift is the whole reason anchors exist.
+    /// A still-present, unique anchor is enough to recover from line drift:
+    /// the model read the right line, but an insertion above it moved it.
     #[test]
-    fn a_shifted_line_is_stale() {
+    fn a_shifted_line_is_relocated_by_its_anchor() {
         let before = "one\ntwo\nthree\n";
         let layout = hashline::anchors(&before.lines().collect::<Vec<_>>(), 2);
         let after = "zero\none\ntwo\nthree\n";
-        // Line 2 is now "one", so the anchor for "two" no longer matches.
-        let err = apply_changes(
+        let applied = apply_changes(
             after,
             &[change(&format!("2#{}", layout[1]), "2", &["TWO"])],
             2,
         )
+        .unwrap();
+        assert_eq!(applied.new_lines, vec!["zero", "one", "TWO", "three"]);
+    }
+
+    /// Identical lines share an anchor, but a unique nearest occurrence still
+    /// identifies the line the model read after an insertion above it.
+    #[test]
+    fn an_ambiguous_anchor_uses_the_nearest_candidate() {
+        let before = "same\nx\nsame\n";
+        let layout = hashline::anchors(&before.lines().collect::<Vec<_>>(), 2);
+        let after = "zero\nsame\nx\nsame\n";
+        let applied = apply_changes(
+            after,
+            &[change(&format!("1#{}", layout[0]), "1", &["CHANGED"])],
+            2,
+        )
+        .unwrap();
+        assert_eq!(applied.new_lines, vec!["zero", "CHANGED", "x", "same"]);
+    }
+
+    /// Two equally close candidates cannot be told apart; keep the batch
+    /// rejected and return the exact positions that would work.
+    #[test]
+    fn a_tied_ambiguous_anchor_is_still_stale() {
+        let before = "same\nx\nsame\n";
+        let layout = hashline::anchors(&before.lines().collect::<Vec<_>>(), 2);
+        let err = apply_changes(
+            before,
+            &[change(&format!("2#{}", layout[0]), "2", &["CHANGED"])],
+            2,
+        )
         .unwrap_err();
         assert_eq!(err.code(), "E_STALE_ANCHOR");
+        let HarnessError::Tool {
+            details: Some(details),
+            ..
+        } = err
+        else {
+            panic!("stale anchor should carry fresh anchors");
+        };
+        let stale = &details["stale"][0];
+        assert_eq!(stale["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(stale["suggestions"][0], format!("1#{}", layout[0]));
+        assert_eq!(stale["suggestions"][1], format!("3#{}", layout[0]));
+    }
+
+    /// Same-file changes are sorted bottom-up, so callers need not reverse
+    /// them by hand.
+    #[test]
+    fn same_file_changes_work_in_either_order() {
+        let ascending = apply_changes(
+            SRC,
+            &[
+                change("2", "2", &["TWO", "2b"]),
+                change("4", "4", &["FOUR"]),
+            ],
+            2,
+        )
+        .unwrap();
+        let descending = apply_changes(
+            SRC,
+            &[
+                change("4", "4", &["FOUR"]),
+                change("2", "2", &["TWO", "2b"]),
+            ],
+            2,
+        )
+        .unwrap();
+        assert_eq!(ascending.new_lines, descending.new_lines);
     }
 
     /// The anchors the tool prints must address the lines it just wrote, or the

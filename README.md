@@ -13,19 +13,22 @@ command protocol.
 | Crate | Purpose |
 | --- | --- |
 | `rustedharness-core` | Provider, agent loop, tools, Hashline editing, LSP/MCP clients, sessions, compaction, code index |
-| `rustedharness-cli` | `rustedharness` binary: `run`, `serve`, `tui`, `lsp`, `sessions`, `config` |
+| `rustedharness-cli` | `rustedharness` binary: TUI plus `run`, `tui`, `lsp`, `sessions`, `config` |
 | `rustedharness-tui` | Full-screen ratatui interface |
-| `rustedharness-web` | Axum REST + WebSocket server and embedded UI |
-| `rustedharness-gui` | Optional Tauri 2 shell; reuses the web UI over a loopback socket |
+| `rustedharness-web` | `rustedharness-web` binary: Axum REST + WebSocket server and embedded UI |
+| `rustedharness-gui` | `rustedharness-gui` binary: optional Tauri 2 desktop shell; reuses the web UI over a loopback socket |
 
-All frontends consume `HarnessEvent` and send `HarnessCommand`. The GUI crate is
+All frontends consume `HarnessEvent` and send `HarnessCommand`. Each frontend is
+its own binary and does not link the other frontends: the TUI binary has no axum
+or web assets, the web binary has no ratatui/crossterm, and the GUI crate is
 excluded from `default-members` so a normal build needs no webview libraries.
 
 ## Requirements
 
 - Rust 1.85 or newer (edition 2021).
 - A provider and model in `models.json`; API keys may be literals or use
-  `$ENV` interpolation. There is no built-in provider or default model.
+  `$ENV` interpolation. There is no built-in provider or default model: the
+  first configured model is selected when `model` is unset.
 - Optional: language servers for semantic code intelligence. The agent falls
   back to a built-in name-based index when none is available.
 
@@ -33,12 +36,16 @@ excluded from `default-members` so a normal build needs no webview libraries.
 
 ```sh
 cargo build --release
+# Every Windows executable (`rustedharness`, `rustedharness-web`,
+# `rustedharness-gui`) embeds the shared icon from `crates/gui/icons/`, so
+# Explorer, the taskbar and shortcuts show the application icon.
 export OPENAI_API_KEY=sk-...
 
 # Create ~/.rustedharness/config.json and models.json
 ./target/release/rustedharness config init
-# Then add a provider/model to models.json and set `model` in config.json.
-# Without a model, the TUI shows `None` and `run` exits with a prompt.
+# Then add a provider/model to models.json. Setting `model` in config.json
+# pins the default; otherwise the first configured model is used.
+# With no model at all, the TUI shows `None` and `run` exits with a prompt.
 
 # One-shot, headless
 ./target/release/rustedharness run "Add a test for the parser and run it"
@@ -46,11 +53,11 @@ export OPENAI_API_KEY=sk-...
 # Streaming REPL (no TUI)
 ./target/release/rustedharness run
 
-# Full-screen terminal UI
+# Full-screen terminal UI (the default when no subcommand is given)
 ./target/release/rustedharness tui
 
-# Web UI: http://127.0.0.1:8787
-./target/release/rustedharness serve --token "$RUSTEDHARNESS_TOKEN"
+# Web UI: http://127.0.0.1:8787 (separate binary, no TUI dependencies)
+./target/release/rustedharness-web --token "$RUSTEDHARNESS_TOKEN"
 
 # Optional desktop shell (needs platform webview libraries)
 cargo run -p rustedharness-gui --features desktop
@@ -84,7 +91,9 @@ and the directory writes its own `.gitignore` (`*`), so it never shows up in
 `rustedharness config init` creates `config.json` and `models.json` without
 overwriting existing files. There is no built-in provider or model: until one
 is configured, the TUI shows `None`, `run` exits with a configuration prompt,
-and `config models` prints `default: None`. `config path` prints every path,
+and `config models` prints `default: None`. Once `models.json` has a model and
+`config.json` sets no `model`, the first configured model is selected
+automatically. `config path` prints every path,
 `config show` prints the effective configuration with credentials redacted,
 `config models` lists the resolved model catalog, and
 `config edit [config|models]` opens the file in `$VISUAL`/`$EDITOR` (or the
@@ -169,8 +178,9 @@ JSONC comments and trailing commas are accepted. `$schema` is ignored.
 Model fields: `id`, `name`, `contextWindow` (optional), `maxTokens`
 (optional output cap), and `reasoning`. A model entry with an existing id
 replaces it; new entries are appended. A provider with an empty `baseUrl` is
-treated as disabled. When a model omits `contextWindow`, the context limit is
-shown as unavailable instead of being guessed.
+treated as disabled. When a model omits `contextWindow`, `config.json`'s
+`contextWindow` is used; if that is unset too, the harness assumes a 128k window
+so the status line and automatic compaction still work.
 
 `api` selects the wire protocol:
 
@@ -222,6 +232,7 @@ and model selection loads unchanged.
     "compactStripContext": true,
     "sendRecentTurns": 16,
     "stripContent": "toolOutputAndThinking",
+    "thinking": "medium",
     "compactThinking": "off",
     "temperature": 0.2,
     "chaseLimit": 3,
@@ -287,7 +298,8 @@ to start without one, and the TUI shows `None` with a configuration prompt;
 headless `run` exits with the same prompt. `compactModel` is optional too:
 leaving it unset (or choosing `None` in `/settings`) summarises with the main
 model. `contextWindow` is an optional fallback for models that do not declare
-one. `agent.maxOutputTokens` is the fallback when a model has no `maxTokens`.
+one; the built-in fallback is 128000. `agent.maxOutputTokens` is the fallback
+when a model has no `maxTokens`.
 Environment variables `RUSTEDHARNESS_MODEL`, `RUSTEDHARNESS_COMPACT_MODEL`, and
 `RUSTEDHARNESS_PROVIDER` override the file.
 
@@ -314,7 +326,13 @@ appended to the tool result.
   used for summaries **and for reading web pages** (`read` a URL with a
   `prompt` asks it to answer, in a separate cold-cache call). Each request is
   routed to the provider that owns its model, so the two roles can live on
-  different providers. When
+  different providers. `agent.thinking` (`off`, `low`, `medium`, `high`,
+  `xhigh` or `max`, default `medium`) is the reasoning effort sent with normal
+  agent requests. It is only sent when the chosen model has `"reasoning": true`
+  in `models.json`, so a model without that flag is never sent a field it may
+  reject; with it, providers such as Agnes stream `reasoning_content` and the
+  TUI shows the foldable thinking block. The root `/settings` menu has a
+  `thinking` row. When
   `compactModel` is unset (the default), compaction uses the main model and
   sends the live system prompt, tool catalog and old messages unchanged, so
   the provider can serve the whole prefix from prompt cache. A separate model
@@ -375,9 +393,8 @@ appended to the tool result.
   asked for and a copy on disk would only make it fetch the same bytes twice.
   The resolver grants the agent the temp directory for exactly this, and that
   grant is the only place outside the workspace it can touch.
-- **Images**: `read` attaches any image it can decode (png, jpeg, gif, webp,
-  bmp, ico, tiff, tga, dds, hdr, exr, pnm, qoi, farbfeld) instead of dumping
-  bytes, and the harness forwards it as a user message with the image, since
+- **Images**: `read` attaches png, jpeg, gif, webp, bmp and ico images instead
+  of dumping bytes, and the harness forwards it as a user message with the image, since
   providers only accept images from that role. An image whose longest edge is
   over `image.maxEdge` pixels (default 1568, `/settings` -> **image size**, and
   the unit is pixels, not bytes) is scaled down to that edge with the aspect
@@ -431,13 +448,15 @@ every named entity is decoded.
 | `brave` | API key (required) | Brave Search API |
 | `tavily` | API key (required) | Tavily `/search` |
 | `searxng` | Instance URL (required) | Any instance with the JSON API enabled |
-| `bing` | API key (optional) | Without a key the public results page is scraped; with one the official v7 API answers |
+| `bing` | API key (optional) | Without a key Bing's RSS results are read (falling back to the HTML page); with one the official v7 API answers. `web_search` returns 10 results by default (1-10 configurable). |
 | `duckduckgo` | none | HTML endpoint; it rate-limits scraping |
 
 Keys live in `config.json` under `[search]` (`braveApiKey`, `tavilyApiKey`,
 `bingApiKey`, `searxngUrl`). A file that says nothing falls back to
 `BRAVE_API_KEY`, `TAVILY_API_KEY` and `SEARXNG_URL`, so an environment-only
-setup keeps working. `bing` is the default because it needs no account.
+setup keeps working. `bing` is the default because it needs no account; the
+keyless request pins the `zh-CN` market because Bing's regionalised public page
+otherwise returns unrelated local results.
 
 On Windows installed with Git for Windows, `/settings` → **terminal** chooses
 which shell `bash`/`powershell` spawns: the bash that ships with Git (unix
@@ -459,7 +478,7 @@ the model saw. `patch` takes a list of changes, each one range of one file:
 {
   "files": [
     { "path": "src/lib.rs", "pos": "12#VQ", "end": "14#SY", "lines": ["fn main() {}", "}"] },
-    { "path": "src/lib.rs", "pos": "18#KZ", "end": "18#KZ", "lines": ["// new"] },
+    { "path": "src/lib.rs", "pos": "18#KZ", "end": "18#KZ", "lines": ["<line 18 as read>", "// new"] },
     { "path": "src/lib_test.rs", "pos": "3#MN", "end": "3#MN", "lines": [] }
   ],
   "dry_run": false
@@ -469,15 +488,23 @@ the model saw. `patch` takes a list of changes, each one range of one file:
 `pos` and `end` are the first and last line of the range, inclusive - they have
 the same value for a one-line change. `lines` is the new content, one entry per
 line; `[]` deletes the range. There is deliberately no `op`: one shape for every
-change means a model cannot leave a field out and still be "complete".
+change means a model cannot leave a field out and still be "complete". To insert
+after a line, repeat that line as the first entry of `lines`, then add the new
+line(s).
 
-The same path may appear more than once, so a rename across several places (or
-several files) is one call. That call is one decision: every change is validated
-against the file as it is on disk now, before anything is written, so a stale
-anchor anywhere rejects the whole call with `E_STALE_ANCHOR` and returns the
-current anchor table - the workspace is never left half-patched. Changes are
-applied bottom-up, so their line numbers refer to the same snapshot and never
-need adjusting. If a file changed on disk after it was read, the call aborts with
+The same path may appear more than once, in any order, so a rename across
+several places (or several files) is one call. Entries are sorted bottom-up
+before application; the caller never has to reverse them. That call is one
+decision: every change is validated against the file as it is on disk now,
+before anything is written. A line that
+moved because an insertion above it shifted the numbering is found again by its
+still-present anchor. Identical lines share an anchor; when several copies exist
+the nearest occurrence to the requested line wins, and only an exact tie is
+rejected. A missing or tied anchor rejects the whole call with `E_STALE_ANCHOR`
+and returns the current anchor table plus ready-to-use `line#anchor` suggestions
+- the workspace is never left half-patched. Changes are applied bottom-up, so
+their line numbers refer to the same snapshot and never need adjusting. If a
+file changed on disk after it was read, the call aborts with
 `E_STALE_SNAPSHOT` rather than clobbering it. The result returns fresh anchors
 for the touched range, a unified diff and language-server diagnostics per file.
 `write` into an existing file appends without destroying content; the append
@@ -564,7 +591,7 @@ name-based and lower confidence than LSP results.
 
 ## Web UI and API
 
-`rustedharness serve` binds to `127.0.0.1:8787` by default. Set `--token` (or
+`rustedharness-web` binds to `127.0.0.1:8787` by default. Set `--token` (or
 `web.auth_token`) to require `Authorization: Bearer …`; the WebSocket accepts
 the token as a query parameter because browsers cannot set headers on a
 WebSocket handshake.
@@ -677,8 +704,9 @@ is the same code. It prefers a fixed port (7317) because `localStorage` is keyed
 by origin: an ephemeral port would forget the theme, the panel widths and the
 token on every launch. A second instance falls back to an ephemeral port. It
 ships one image - a rusted saddle, the project's namesake - as the window and
-bundle icon (`crates/gui/icons/`), and the browser build serves the same
-artwork as its favicon.
+bundle icon and as the executable icon of all three binaries
+(`crates/gui/icons/`); the browser build serves the same artwork as its
+favicon.
 
 ## MCP
 

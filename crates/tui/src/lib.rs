@@ -294,10 +294,11 @@ async fn event_loop(
             }
             _ = ticker.tick() => {
                 app.tick += 1;
-                // The spinner and the toast countdown are the only things that
-                // move on a timer; the last repaint also has to happen on the
-                // tick the toast disappears.
-                if app.busy || toast_shown || app.active_toast().is_some() {
+                // Nothing in the footer animates. A repaint on every tick used
+                // to move the console cursor to the spinner and back to the
+                // composer, which reads as two blinking cursors on conhost.
+                // The only timer-driven change left is a toast expiring.
+                if toast_shown && app.active_toast().is_none() {
                     dirty = true;
                 }
             }

@@ -11,7 +11,7 @@ one command covers the whole surface:
 
     python3 script/web-ui-test.py [--area feed] [--keep] [--headed]
 
-Requirements: a built binary (`cargo build -p rustedharness-cli`), python
+Requirements: a built binary (`cargo build -p rustedharness-web`), python
 `playwright` with Chromium installed, and `git` for the status badges.
 
 See docs/web-ui-testing.md for what each check means and for the by-hand steps.
@@ -30,7 +30,7 @@ from pathlib import Path
 from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-BINARY = ROOT / "target" / "debug" / "rustedharness"
+BINARY = ROOT / "target" / "debug" / "rustedharness-web"
 SCRATCH = Path("/tmp/rh-ui-test")
 WS = SCRATCH / "ws"
 STUB_PORT = 7497
@@ -1497,7 +1497,7 @@ async def main():
     ONLY = args.area
 
     if not BINARY.exists():
-        sys.exit(f"missing {BINARY}; run: cargo build -p rustedharness-cli")
+        sys.exit(f"missing {BINARY}; run: cargo build -p rustedharness-web")
     make_fixture()
 
     servers = []
@@ -1520,12 +1520,12 @@ async def main():
         env = {**os.environ, "RUSTEDHARNESS_DIR": str(SCRATCH)}
         servers.append(subprocess.Popen(
             [str(BINARY), "--config", str(SCRATCH), "--cwd", str(WS),
-             "serve", "--port", str(MAIN_PORT)],
+             "--port", str(MAIN_PORT)],
             env=env, stdout=open(SCRATCH / "server.log", "w"),
             stderr=subprocess.STDOUT, start_new_session=True))
         servers.append(subprocess.Popen(
             [str(BINARY), "--config", str(SCRATCH), "--cwd", str(WS),
-             "serve", "--port", str(AUTH_PORT)],
+             "--port", str(AUTH_PORT)],
             env={**env, "RUSTEDHARNESS_TOKEN": TOKEN},
             stdout=open(SCRATCH / "server-auth.log", "w"),
             stderr=subprocess.STDOUT, start_new_session=True))

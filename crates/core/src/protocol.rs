@@ -82,6 +82,7 @@ pub enum HarnessEvent {
         percent: Option<u8>,
     },
     TokenUsage {
+        /// Prompt and completion tokens spent over the whole session.
         input_tokens: u64,
         output_tokens: u64,
         context_tokens: u64,
@@ -208,9 +209,14 @@ pub struct SessionSnapshot {
     pub context_tokens: u64,
     pub context_limit: u64,
     /// Last provider-reported usage, when the session carries one. Keeps the
-    /// token counters populated across a resume.
+    /// context and cache meters accurate across a resume.
     #[serde(default)]
     pub usage: Option<crate::provider::Usage>,
+    /// Prompt and completion tokens spent over the whole session.
+    #[serde(default)]
+    pub input_tokens: u64,
+    #[serde(default)]
+    pub output_tokens: u64,
     /// Running cost total for the whole session.
     #[serde(default)]
     pub cost_usd: Option<f64>,

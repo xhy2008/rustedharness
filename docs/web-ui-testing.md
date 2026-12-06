@@ -13,7 +13,7 @@ script/fake-openai.py     # 本地假 provider，不需要任何 API key
 ## 0. 一句话
 
 ```bash
-cargo build -p rustedharness-cli && python3 script/web-ui-test.py
+cargo build -p rustedharness-web && python3 script/web-ui-test.py
 ```
 
 末尾打印 `113/113 通过`，退出码 0，就是全绿。失败时逐条列出 `<实际值>`。
@@ -22,7 +22,7 @@ cargo build -p rustedharness-cli && python3 script/web-ui-test.py
 
 | 需要 | 检查方式 |
 | --- | --- |
-| `target/debug/rustedharness` | 脚本启动时检查，缺失会直接提示 `cargo build` |
+| `target/debug/rustedharness-web` | 脚本启动时检查，缺失会直接提示 `cargo build` |
 | Python + `playwright` | `python3 -c "import playwright"` |
 | Chromium（Playwright 自带） | `python3 -m playwright install chromium` |
 | `git` | 文件树的 M/U/I 标记要用 |
@@ -34,8 +34,8 @@ cargo build -p rustedharness-cli && python3 script/web-ui-test.py
 | 端口 | 进程 | 用途 |
 | --- | --- | --- |
 | 7497 | `script/fake-openai.py` | OpenAI 兼容 SSE 假 provider，模型 `fake/fake-a`、`fake/fake-b` |
-| 7499 | `rustedharness serve` | 被测服务，无令牌 |
-| 7498 | `rustedharness serve` | 被测服务，`RUSTEDHARNESS_TOKEN=s3cret`，测 401 |
+| 7499 | `rustedharness-web` | 被测服务，无令牌 |
+| 7498 | `rustedharness-web` | 被测服务，`RUSTEDHARNESS_TOKEN=s3cret`，测 401 |
 
 工作目录 `/tmp/rh-ui-test/`（每次运行前清空重建）：
 

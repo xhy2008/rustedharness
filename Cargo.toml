@@ -21,6 +21,7 @@ license = "MIT"
 
 [workspace.dependencies]
 anyhow = "1"
+embed-resource = "3"
 arboard = { version = "3", default-features = false }
 tui-markdown = "0.3"
 async-trait = "0.1"
@@ -44,9 +45,9 @@ html2md = "0.2.17"
 html5ever = "0.39"
 jsonc-parser = { version = "0.34", features = ["serde"] }
 ignore = "0.4"
-# Every decoder the crate ships in pure Rust: png, jpeg, gif, webp, bmp, ico,
-# tiff, tga, dds, hdr, exr, pnm, qoi and farbfeld. AVIF and HEIC need native
-# codecs and are not included.
+# Formats `read` actually hands to a provider: png/jpeg/gif/webp pass through,
+# bmp/ico are decoded and re-encoded as PNG. TIFF/TGA/DDS/HDR/EXR/PNM/QOI/
+# farbfeld are not supported and stay out of the binary.
 image = { version = "0.25", default-features = false, features = [
     "png",
     "jpeg",
@@ -54,14 +55,6 @@ image = { version = "0.25", default-features = false, features = [
     "webp",
     "bmp",
     "ico",
-    "tiff",
-    "tga",
-    "dds",
-    "hdr",
-    "exr",
-    "pnm",
-    "qoi",
-    "ff",
 ] }
 line-index = "0.1"
 lsp-types = "0.97"
@@ -115,7 +108,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 
 rustedharness-core = { path = "crates/core" }
 rustedharness-tui = { path = "crates/tui" }
-rustedharness-web = { path = "crates/web" }
 
 # Full DWARF is what makes PDB files 200 MB each; line tables keep file:line in
 # backtraces at a fraction of the size.

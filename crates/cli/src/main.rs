@@ -1,8 +1,9 @@
 //! `rustedharness` command line entry point.
 //!
 //! Subcommands are deliberately thin: all session/agent logic lives in
-//! `rustedharness-core`, the terminal UI in `rustedharness-tui`, and the web
-//! server in `rustedharness-web`.
+//! `rustedharness-core`, and the terminal UI in `rustedharness-tui`. The web UI
+//! is a separate `rustedharness-web` binary so this executable never links the
+//! HTTP server.
 
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,8 +43,6 @@ struct Cli {
 enum Command {
     /// Run one prompt (or a line-oriented REPL) without the TUI.
     Run(RunArgs),
-    /// Serve the web UI and REST/WebSocket API.
-    Serve(ServeArgs),
     /// Open the full-screen terminal UI (default when no subcommand is given).
     Tui(TuiArgs),
     /// Inspect and install language servers.
@@ -67,22 +66,6 @@ struct RunArgs {
     /// Approve language-server downloads without asking.
     #[arg(long)]
     yes: bool,
-}
-
-#[derive(clap::Args)]
-struct ServeArgs {
-    /// Bind address (defaults to config web.host).
-    #[arg(long, value_name = "HOST")]
-    host: Option<String>,
-    /// Port (defaults to config web.port).
-    #[arg(long, value_name = "PORT")]
-    port: Option<u16>,
-    /// Bearer token protecting the API (defaults to config web.auth_token).
-    #[arg(long, value_name = "TOKEN", env = "RUSTEDHARNESS_TOKEN")]
-    token: Option<String>,
-    /// Open the UI in the default browser.
-    #[arg(long)]
-    open: bool,
 }
 
 #[derive(clap::Args)]
@@ -198,12 +181,6 @@ async fn main() -> Result<()> {
             rustedharness_tui::run(config, cwd, resume).await
         }
         Some(Command::Run(args)) => run_headless(config, cwd, args).await,
-        Some(Command::Serve(args)) => {
-            let host = args.host.unwrap_or_else(|| config.web.host.clone());
-            let port = args.port.unwrap_or(config.web.port);
-            let token = args.token.or_else(|| config.web.auth_token.clone());
-            rustedharness_web::serve(config, cwd, host, port, token, args.open).await
-        }
         Some(Command::Lsp(args)) => lsp_command(config, cwd, args).await,
         Some(Command::Sessions(args)) => sessions_command(config, args),
         Some(Command::Config(args)) => config_command(config, args),

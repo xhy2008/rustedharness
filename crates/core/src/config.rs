@@ -9,6 +9,12 @@ use serde_json::{json, Value};
 
 use crate::error::{HarnessError, Result};
 
+/// Context window assumed when neither the model entry nor `contextWindow` in
+/// `config.json` declares one. Picking a value keeps the status line useful and
+/// lets compaction run instead of silently disabling it for models whose
+/// catalog omits the field.
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
+
 /// Configuration uses the Pi-style split:
 ///
 /// * `~/.rustedharness/config.json` — harness settings and the default model.
@@ -29,7 +35,7 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub compact_model: String,
     /// Fallback context window for models that do not declare one. Zero means
-    /// the limit is unknown.
+    /// the configured fallback is unset, so the built-in default applies.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub context_window: u64,
     /// Provider selected for the current model. Empty means no provider.
@@ -339,6 +345,9 @@ pub struct AgentConfig {
     pub send_recent_turns: usize,
     /// What to remove from turns older than `sendRecentTurns`.
     pub strip_content: StripContent,
+    /// Reasoning effort for normal agent requests. Pi defaults to `medium`;
+    /// the field is only sent when the selected model declares `reasoning`.
+    pub thinking: ThinkingLevel,
     /// Reasoning effort for the summary request. Applies to both compaction
     /// paths; `off` sends no effort at all.
     pub compact_thinking: ThinkingLevel,
@@ -368,6 +377,7 @@ impl Default for AgentConfig {
             compact_strip_context: true,
             send_recent_turns: 16,
             strip_content: StripContent::ToolOutputAndThinking,
+            thinking: ThinkingLevel::Medium,
             compact_thinking: ThinkingLevel::Off,
             temperature: Some(0.2),
             chase_limit: 3,
@@ -507,8 +517,8 @@ impl StripContent {
     }
 }
 
-/// Reasoning effort requested for a compaction summary. `Off` sends no
-/// `reasoning_effort` field, so the provider's default applies.
+/// Reasoning effort requested from a model. `Off` sends no `reasoning_effort`
+/// field, so the provider's default applies.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThinkingLevel {
@@ -1126,25 +1136,53 @@ impl Config {
         }
     }
 
-    fn normalize(&mut self) {
+    pub(crate) fn normalize(&mut self) {
         self.edit.anchor_width = self.edit.anchor_width.clamp(2, 4);
         self.agent.rate_limit_retries = self.agent.rate_limit_retries.max(1);
         self.agent.compact_threshold = self.agent.compact_threshold.clamp(0.1, 0.99);
         self.agent.keep_recent_turns = self.agent.keep_recent_turns.max(1);
         self.agent.send_recent_turns = self.agent.send_recent_turns.max(1);
-        // Never invent a provider or model. An unset model stays unset and the
-        // frontends render it as `None` until the user configures one.
-        if !self.model.trim().is_empty() {
-            if let Ok(spec) = self.resolve_model(&self.model) {
-                self.model = spec.reference();
-                self.provider = spec.provider;
-            }
-        }
+        self.select_default_model();
         if !self.compact_model.trim().is_empty() {
             if let Ok(spec) = self.resolve_model(&self.compact_model) {
                 self.compact_model = spec.reference();
             }
         }
+    }
+
+    /// Resolve the configured model, or select the first model from an enabled
+    /// provider when none is set. An install with providers but no explicit
+    /// default is therefore usable right away instead of leaving every
+    /// frontend on `None` until the user picks one. A provider with an empty
+    /// baseUrl is disabled, so it is skipped.
+    pub(crate) fn select_default_model(&mut self) {
+        if !self.model.trim().is_empty() {
+            if let Ok(spec) = self.resolve_model(&self.model) {
+                self.model = spec.reference();
+                self.provider = spec.provider;
+            }
+            return;
+        }
+
+        let catalog = self.model_catalog();
+        let selected = catalog
+            .iter()
+            .find(|spec| spec.provider == self.provider && self.provider_is_enabled(&spec.provider))
+            .or_else(|| {
+                catalog
+                    .iter()
+                    .find(|spec| self.provider_is_enabled(&spec.provider))
+            });
+        if let Some(spec) = selected {
+            self.model = spec.reference();
+            self.provider = spec.provider.clone();
+        }
+    }
+
+    fn provider_is_enabled(&self, id: &str) -> bool {
+        self.providers
+            .get(id)
+            .is_some_and(|provider| !provider.base_url.trim().is_empty())
     }
 
     /// Model that writes compaction summaries. Empty `compactModel` means the
@@ -1271,41 +1309,35 @@ impl Config {
             return Err(HarnessError::Config("empty model reference".to_string()));
         }
 
-        let exact: Vec<&String> = self
-            .providers
-            .iter()
-            .filter(|(_, provider)| provider.models.iter().any(|m| m.id == reference))
-            .map(|(id, _)| id)
-            .collect();
-
-        let (provider_id, model_id) = if let Some((head, rest)) = reference.split_once('/') {
-            if self.providers.contains_key(head) {
-                (head.to_string(), rest.to_string())
-            } else if exact.len() == 1 {
-                (exact[0].clone(), reference.to_string())
-            } else {
-                let Some(provider) = self.default_provider_id() else {
+        // A `provider/model` prefix wins when the provider exists; otherwise
+        // the whole string is a model id, and the provider is the one that
+        // uniquely owns it or the configured default.
+        let (provider_id, model_id) = match reference.split_once('/') {
+            Some((provider, model)) if self.providers.contains_key(provider) => {
+                (provider.to_string(), model.to_string())
+            }
+            _ => {
+                let owners: Vec<&str> = self
+                    .providers
+                    .iter()
+                    .filter(|(_, provider)| provider.models.iter().any(|m| m.id == reference))
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                let selected = match owners.as_slice() {
+                    [only] => Some((*only).to_string()),
+                    [] => self.default_provider_id(),
+                    several => self
+                        .default_provider_id()
+                        .filter(|id| several.contains(&id.as_str()))
+                        .or_else(|| several.first().map(|id| (*id).to_string())),
+                };
+                let Some(selected) = selected else {
                     return Err(HarnessError::Config(format!(
                         "no provider configured for model `{reference}`"
                     )));
                 };
-                (provider, reference.to_string())
+                (selected, reference.to_string())
             }
-        } else if exact.len() == 1 {
-            (exact[0].clone(), reference.to_string())
-        } else if exact.len() > 1 {
-            let default = self.default_provider_id();
-            let selected = default
-                .filter(|id| exact.iter().any(|candidate| candidate.as_str() == id))
-                .unwrap_or_else(|| exact[0].clone());
-            (selected, reference.to_string())
-        } else {
-            let Some(provider) = self.default_provider_id() else {
-                return Err(HarnessError::Config(format!(
-                    "no provider configured for model `{reference}`"
-                )));
-            };
-            (provider, reference.to_string())
         };
 
         let provider = self
@@ -1316,7 +1348,7 @@ impl Config {
         let context_window = model
             .map(|m| m.context_window)
             .filter(|value| *value > 0)
-            .unwrap_or(self.context_window);
+            .unwrap_or_else(|| self.fallback_context_window());
         let max_tokens = model.and_then(|m| m.max_tokens).filter(|value| *value > 0);
         Ok(ModelSpec {
             provider: provider_id,
@@ -1345,7 +1377,7 @@ impl Config {
                     context_window: if model.context_window > 0 {
                         model.context_window
                     } else {
-                        self.context_window
+                        self.fallback_context_window()
                     },
                     max_tokens: model.max_tokens.filter(|value| *value > 0),
                     reasoning: model.reasoning,
@@ -1356,9 +1388,21 @@ impl Config {
     }
 
     pub fn model_context_window(&self, reference: &str) -> u64 {
+        if reference.trim().is_empty() {
+            return self.context_window;
+        }
         self.resolve_model(reference)
             .map(|model| model.context_window)
-            .unwrap_or(self.context_window)
+            .unwrap_or_else(|_| self.fallback_context_window())
+    }
+
+    /// `contextWindow` from the file, or the built-in default when it is unset.
+    fn fallback_context_window(&self) -> u64 {
+        if self.context_window > 0 {
+            self.context_window
+        } else {
+            DEFAULT_CONTEXT_WINDOW
+        }
     }
 
     pub fn model_max_tokens(&self, reference: &str) -> Option<u32> {
@@ -1557,11 +1601,43 @@ mod tests {
         assert!(cfg.compact_model.is_empty());
         assert!(cfg.providers.is_empty());
         assert_eq!(cfg.context_window, 0);
+        assert_eq!(cfg.model_context_window(&cfg.model), 0);
         assert_eq!(model_display(&cfg.model), "None");
         assert_eq!(cfg.agent.compact_threshold, 0.8);
         assert!(cfg.agent.compact_strip_context);
         assert_eq!(cfg.agent.send_recent_turns, 16);
         assert_eq!(cfg.agent.strip_content, StripContent::ToolOutputAndThinking);
+    }
+
+    #[test]
+    fn a_configured_provider_selects_its_first_model() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("models.json"),
+            r#"{
+              "providers": {
+                "disabled": {
+                  "baseUrl": "",
+                  "models": [{ "id": "offline" }]
+                },
+                "local": {
+                  "baseUrl": "http://127.0.0.1:11434/v1",
+                  "models": [{ "id": "qwen2.5-coder" }]
+                }
+              }
+            }"#,
+        )
+        .unwrap();
+        let cfg = Config::load_from_dir(dir.path()).unwrap();
+        assert_eq!(cfg.model, "local/qwen2.5-coder");
+        assert_eq!(cfg.provider, "local");
+        assert_eq!(cfg.compaction_model(), "local/qwen2.5-coder");
+        assert_eq!(cfg.model_catalog().len(), 2);
+        assert_eq!(
+            cfg.resolve_model(&cfg.model).unwrap().context_window,
+            DEFAULT_CONTEXT_WINDOW
+        );
+        assert_eq!(cfg.model_context_window(&cfg.model), DEFAULT_CONTEXT_WINDOW);
     }
 
     #[test]
@@ -1597,6 +1673,7 @@ mod tests {
     /// and `off` is the default so no effort is requested unless asked for.
     #[test]
     fn thinking_levels_round_trip_and_cycle_in_order() {
+        assert_eq!(AgentConfig::default().thinking, ThinkingLevel::Medium);
         assert_eq!(ThinkingLevel::default(), ThinkingLevel::Off);
         assert_eq!(ThinkingLevel::default().effort(), None);
         let mut level = ThinkingLevel::Off;

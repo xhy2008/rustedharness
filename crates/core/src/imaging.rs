@@ -78,7 +78,7 @@ pub fn prepare(bytes: &[u8], max_edge: u32) -> Result<Prepared, Rejected> {
 }
 
 /// Formats every provider accepts verbatim. Anything else is re-encoded to PNG
-/// so a TIFF or a DDS does not reach the API as an unlabelled blob.
+/// so a BMP or an ICO does not reach the API as an unlabelled blob.
 fn passthrough_mime(format: ImageFormat) -> Option<&'static str> {
     match format {
         ImageFormat::Png => Some("image/png"),
@@ -239,14 +239,28 @@ mod tests {
 
     /// Dimensions come from the header and are checked before the pixels are
     /// decoded, so a file claiming more than the harness will spend on one
-    /// image is refused up front. A PNM header is the cheapest way to claim
+    /// image is refused up front. A BMP header is the cheapest way to claim
     /// 8000x8000 without paying for the pixels.
     #[test]
     fn an_absurd_pixel_count_is_refused_up_front() {
-        let mut pnm = b"P5\n8000 8000\n255\n".to_vec();
-        pnm.push(0);
+        let mut bmp = Vec::new();
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // file size (unused)
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // reserved
+        bmp.extend_from_slice(&54u32.to_le_bytes()); // pixel offset
+        bmp.extend_from_slice(&40u32.to_le_bytes()); // DIB header size
+        bmp.extend_from_slice(&8000i32.to_le_bytes()); // width
+        bmp.extend_from_slice(&8000i32.to_le_bytes()); // height
+        bmp.extend_from_slice(&1u16.to_le_bytes()); // planes
+        bmp.extend_from_slice(&24u16.to_le_bytes()); // bits per pixel
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // compression
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // image size
+        bmp.extend_from_slice(&0i32.to_le_bytes()); // x pixels/metre
+        bmp.extend_from_slice(&0i32.to_le_bytes()); // y pixels/metre
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // colours used
+        bmp.extend_from_slice(&0u32.to_le_bytes()); // important colours
         assert_eq!(
-            prepare(&pnm, 1568).unwrap_err(),
+            prepare(&bmp, 1568).unwrap_err(),
             Rejected::TooManyPixels {
                 width: 8000,
                 height: 8000

@@ -366,6 +366,10 @@ pub struct App {
     pub slash_dismissed: bool,
     pub streaming: Option<usize>,
     pub reasoning_at: Option<usize>,
+    /// Reasoning entry created for this turn. It survives folding when the
+    /// answer starts, so the final `AssistantMessage` does not append a second
+    /// copy of the same thinking.
+    reasoning_turn: Option<usize>,
     /// Entry index of every tool call, keyed by call id. Tool results arrive
     /// out of order (a turn can issue several calls in parallel) and may even
     /// be replayed from a session, so the id is the only reliable link back to
@@ -389,10 +393,6 @@ pub struct App {
     pub quit: bool,
     pub pending: Option<PendingSession>,
 }
-
-/// Animated dots, all three frames the same width so the status line never
-/// jitters. Braille and dingbat spinners are not in every terminal font.
-const SPINNER: [&str; 3] = [".  ", ".. ", "..."];
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/help", "show this command list"),
@@ -500,6 +500,7 @@ impl App {
             slash_dismissed: false,
             streaming: None,
             reasoning_at: None,
+            reasoning_turn: None,
             tool_slots: HashMap::new(),
             tick: 0,
             toast: None,
@@ -527,6 +528,7 @@ impl App {
         self.queue.clear();
         self.streaming = None;
         self.reasoning_at = None;
+        self.reasoning_turn = None;
         self.tool_slots.clear();
         self.scroll = 0;
         self.follow = true;
@@ -559,9 +561,9 @@ impl App {
         // the footer keeps saying what this session has spent instead of
         // restarting from zero. A rolled-back session is shorter, so the meters
         // are replaced rather than only set when a report is present.
+        self.input_tokens = snapshot.input_tokens;
+        self.output_tokens = snapshot.output_tokens;
         let usage = snapshot.usage.as_ref();
-        self.input_tokens = usage.map_or(0, |usage| usage.prompt_tokens);
-        self.output_tokens = usage.map_or(0, |usage| usage.completion_tokens);
         self.cache_hit_pct = usage.and_then(|usage| usage.cache_hit_pct());
         self.cost_usd = snapshot.cost_usd;
         self.mission = snapshot.mission;
@@ -577,6 +579,7 @@ impl App {
         self.tool_slots.clear();
         self.streaming = None;
         self.reasoning_at = None;
+        self.reasoning_turn = None;
         self.selection = None;
         self.scroll = 0;
         self.follow = true;
@@ -860,6 +863,7 @@ impl App {
                 self.compact_model = compact_model;
             }
             HarnessEvent::UserMessage { text } => {
+                self.reasoning_turn = None;
                 let duplicate = self
                     .entries
                     .last()
@@ -881,6 +885,9 @@ impl App {
                 self.end_reasoning();
             }
             HarnessEvent::AssistantReasoning { text } => {
+                if self.reasoning_at.is_none() {
+                    self.reasoning_at = self.reasoning_turn;
+                }
                 if let Some(index) = self.reasoning_at {
                     if let Some(entry) = self.entries.get_mut(index) {
                         entry.body.push_str(&text);
@@ -890,10 +897,12 @@ impl App {
                 let mut entry = Entry::new(EntryKind::Reasoning, "thinking", text);
                 entry.expanded = true;
                 self.push_entry(entry);
-                self.reasoning_at = Some(self.entries.len() - 1);
+                let index = self.entries.len() - 1;
+                self.reasoning_at = Some(index);
+                self.reasoning_turn = Some(index);
             }
             HarnessEvent::AssistantMessage { content, reasoning } => {
-                let reasoning_missing = self.reasoning_at.is_none()
+                let reasoning_missing = self.reasoning_turn.is_none()
                     && !reasoning.as_deref().unwrap_or("").trim().is_empty();
                 if reasoning_missing {
                     self.push(EntryKind::Reasoning, "thinking", reasoning.unwrap());
@@ -903,6 +912,7 @@ impl App {
                 }
                 self.streaming = None;
                 self.end_reasoning();
+                self.reasoning_turn = None;
             }
             HarnessEvent::ToolCall {
                 id,
@@ -1105,6 +1115,7 @@ impl App {
                 self.last_stop = Some(stop_reason);
                 self.streaming = None;
                 self.end_reasoning();
+                self.reasoning_turn = None;
                 if let Some(next) = self.queue.pop_front() {
                     let agent = self.agent.clone();
                     self.busy = true;
@@ -1936,6 +1947,13 @@ impl App {
                                     Err(err) => self.push(EntryKind::Error, "", err.to_string()),
                                 }
                             }
+                            "thinking" => {
+                                let next = self.agent.thinking().next();
+                                match self.agent.set_thinking(next) {
+                                    Ok(()) => self.toast(format!("thinking: {}", next.label())),
+                                    Err(err) => self.push(EntryKind::Error, "", err.to_string()),
+                                }
+                            }
                             "image" => {
                                 let next = next_image_size(self.agent.config().image.max_edge);
                                 match self.agent.set_image_max_edge(next) {
@@ -2490,16 +2508,24 @@ impl App {
 
     /// Whether the model that writes summaries declares `reasoning`; a level
     /// set for a non-reasoning model is never sent.
+    fn model_reasons(&self, reference: &str) -> bool {
+        self.config
+            .resolve_model(reference)
+            .map(|spec| spec.reasoning)
+            .unwrap_or(false)
+    }
+
     fn compaction_model_reasons(&self) -> bool {
         let model = if self.compact_is_separate {
             &self.compact_model
         } else {
             &self.agent_model
         };
-        self.config
-            .resolve_model(model)
-            .map(|spec| spec.reasoning)
-            .unwrap_or(false)
+        self.model_reasons(model)
+    }
+
+    fn main_model_reasons(&self) -> bool {
+        self.model_reasons(&self.agent_model)
     }
 
     fn settings_items_for(&self, page: SettingsPage) -> Vec<PickerItem> {
@@ -2523,6 +2549,22 @@ impl App {
                         RATE_LIMIT_RETRY_INTERVAL.as_secs()
                     ),
                     value: "retry".to_string(),
+                    disabled: false,
+                };
+                let thinking = PickerItem {
+                    label: "thinking".to_string(),
+                    detail: if self.main_model_reasons() {
+                        format!(
+                            "{} - reasoning effort for the agent",
+                            self.agent.thinking().label()
+                        )
+                    } else {
+                        format!(
+                            "{} - the model does not declare reasoning",
+                            self.agent.thinking().label()
+                        )
+                    },
+                    value: "thinking".to_string(),
                     disabled: false,
                 };
                 let search = PickerItem {
@@ -2585,7 +2627,7 @@ impl App {
                         disabled: false,
                     });
                 }
-                items.extend([search, compaction, image, glyphs]);
+                items.extend([thinking, search, compaction, image, glyphs]);
                 items
             }
             SettingsPage::WebSearch => {
@@ -3166,10 +3208,6 @@ pub fn human_count(value: u64) -> String {
     } else {
         value.to_string()
     }
-}
-
-pub fn spinner(tick: u64) -> &'static str {
-    SPINNER[(tick as usize / 4) % SPINNER.len()]
 }
 
 /// Order two selection corners top-left to bottom-right, comparing columns

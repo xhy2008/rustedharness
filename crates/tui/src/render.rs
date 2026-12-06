@@ -841,10 +841,7 @@ fn footer_line(app: &App, width: usize) -> Line<'static> {
                 spans.push(Span::styled("|", style(FAINT)));
             }
             if app.busy {
-                spans.push(Span::styled(
-                    format!("working{}", crate::app::spinner(app.tick)),
-                    style(YELLOW),
-                ));
+                spans.push(Span::styled("working...".to_string(), style(YELLOW)));
                 if !app.queue.is_empty() {
                     spans.push(Span::styled(
                         format!("{} queued", app.queue.len()),

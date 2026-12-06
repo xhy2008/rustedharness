@@ -61,6 +61,9 @@ pub struct LoadedSession {
     pub truncated_tail: bool,
     /// Last provider-reported usage, so a resumed session keeps its meters.
     pub usage: Option<Usage>,
+    /// Prompt and completion tokens spent before the resume point.
+    pub input_tokens: u64,
+    pub output_tokens: u64,
     pub cost_usd: Option<f64>,
 }
 
@@ -1104,6 +1107,8 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
 
     let mut mission = Mission::default();
     let mut usage: Option<Usage> = None;
+    let mut input_tokens = 0u64;
+    let mut output_tokens = 0u64;
     let mut cost_total = 0.0f64;
     let mut cost_seen = false;
     let mut agent_model: Option<String> = None;
@@ -1141,13 +1146,27 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
             EntryKind::SessionInfo { name } => title = name.clone(),
             EntryKind::Usage {
                 usage: reported, ..
-            } => merge_usage(&mut usage, &mut cost_total, &mut cost_seen, *reported),
+            } => merge_usage(
+                &mut usage,
+                &mut input_tokens,
+                &mut output_tokens,
+                &mut cost_total,
+                &mut cost_seen,
+                *reported,
+            ),
             EntryKind::Message {
                 message:
                     AgentMessage::Assistant {
                         usage: reported, ..
                     },
-            } => merge_usage(&mut usage, &mut cost_total, &mut cost_seen, *reported),
+            } => merge_usage(
+                &mut usage,
+                &mut input_tokens,
+                &mut output_tokens,
+                &mut cost_total,
+                &mut cost_seen,
+                *reported,
+            ),
             _ => {}
         }
     }
@@ -1206,6 +1225,8 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
         compactions,
         truncated_tail: false,
         usage,
+        input_tokens,
+        output_tokens,
         cost_usd: cost_seen.then_some(cost_total),
     }
 }
@@ -1213,12 +1234,16 @@ fn replay(header: &Header, entries: &[Entry]) -> LoadedSession {
 /// Fold one provider report into the running totals.
 fn merge_usage(
     usage: &mut Option<Usage>,
+    input_tokens: &mut u64,
+    output_tokens: &mut u64,
     cost_total: &mut f64,
     cost_seen: &mut bool,
     reported: PiUsage,
 ) {
     if reported.total_tokens > 0 || reported.input > 0 {
         *usage = Some(Usage::from(reported));
+        *input_tokens += reported.input;
+        *output_tokens += reported.output;
     }
     if reported.cost.total > 0.0 {
         *cost_total += reported.cost.total;
@@ -1930,11 +1955,25 @@ mod tests {
             cost_usd: Some(0.004),
         };
         writer.usage(&usage, Some(0.02)).unwrap();
+        writer
+            .usage(
+                &Usage {
+                    prompt_tokens: 300,
+                    completion_tokens: 20,
+                    total_tokens: 320,
+                    cached_tokens: 0,
+                    cost_usd: None,
+                },
+                None,
+            )
+            .unwrap();
         let id = writer.id().to_string();
         drop(writer);
 
         let loaded = SessionStore::new(&cfg).load(&id).unwrap();
-        assert_eq!(loaded.usage.unwrap().prompt_tokens, 1_200);
+        assert_eq!(loaded.usage.unwrap().prompt_tokens, 300, "latest report");
+        assert_eq!(loaded.input_tokens, 1_500, "session prompt total");
+        assert_eq!(loaded.output_tokens, 100, "session completion total");
         assert_eq!(loaded.cost_usd, Some(0.02));
         assert_eq!(loaded.messages.len(), 1, "usage rows are not messages");
     }

@@ -793,7 +793,9 @@ struct WireChoice {
 struct WireDelta {
     #[serde(default)]
     content: Option<String>,
-    #[serde(default)]
+    // `reasoning_content` is the DeepSeek/vLLM spelling. OpenRouter and
+    // Anthropic-compatible gateways use `reasoning` / `thinking`.
+    #[serde(default, alias = "reasoning", alias = "thinking")]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<WireToolCall>>,
@@ -884,7 +886,7 @@ struct WireResponseChoice {
 struct WireResponseMessage {
     #[serde(default)]
     content: Option<WireContent>,
-    #[serde(default)]
+    #[serde(default, alias = "reasoning", alias = "thinking")]
     reasoning_content: Option<String>,
     #[serde(default)]
     tool_calls: Option<Vec<WireResponseToolCall>>,
@@ -1709,6 +1711,22 @@ mod tests {
         assert_eq!(p.body(&request)["messages"][0]["reasoning_content"], "why");
     }
 
+    /// OpenAI-compatible gateways disagree on the field name for streamed
+    /// thinking. All three spellings have to reach the TUI.
+    #[test]
+    fn streamed_reasoning_accepts_the_common_field_names() {
+        for field in ["reasoning_content", "reasoning", "thinking"] {
+            let raw =
+                format!(r#"{{"choices":[{{"delta":{{"{field}":"why"}},"finish_reason":null}}]}}"#);
+            let chunk: WireChunk = serde_json::from_str(&raw).unwrap();
+            assert_eq!(
+                chunk.choices[0].delta.reasoning_content.as_deref(),
+                Some("why"),
+                "{field}"
+            );
+        }
+    }
+
     /// Accept one connection and never answer it: the shape of a gateway that
     /// holds the request open forever. The socket stays open for the test.
     async fn silent_server() -> String {
@@ -1782,6 +1800,7 @@ mod tests {
                     "message": {
                         "role": "assistant",
                         "content": "hello from json",
+                        "reasoning": "check the alias",
                         "tool_calls": [{
                             "id": "call_abc",
                             "type": "function",
@@ -1817,6 +1836,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(completion.content, "hello from json");
+        assert_eq!(completion.reasoning, "check the alias");
         assert_eq!(completion.finish_reason.as_deref(), Some("tool_calls"));
         assert_eq!(completion.tool_calls.len(), 1);
         assert_eq!(completion.tool_calls[0].id, "call_abc");

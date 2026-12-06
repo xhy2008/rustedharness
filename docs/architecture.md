@@ -17,11 +17,11 @@ protocol.
                                  │ HarnessEvent / HarnessCommand
           ┌──────────────────────┼───────────────────────┐
           │                      │                       │
-   rustedharness-cli     rustedharness-tui      rustedharness-web
-   (run/serve/tui/...)   (ratatui)              (axum + WebSocket)
-                                                        │
-                                               rustedharness-gui
-                                               (Tauri, optional)
+   rustedharness          rustedharness-web
+   (TUI/CLI: run/tui/...) (axum + WebSocket)
+          │
+   rustedharness-gui
+   (Tauri, optional)
 ```
 
 ## Core
@@ -104,8 +104,9 @@ continue.
 with `~/.rustedharness/models.json` (Pi-style providers and model lists), using
 `jsonc-parser` so comments and trailing commas keep accurate error locations. The
 directory can be moved with `RUSTEDHARNESS_DIR`. There is no built-in provider
-or default model: an unset choice stays empty, displays as `None`, and the TUI
-prompts for configuration; headless runs fail before the first turn. Model
+or default model: an unset choice falls back to the first configured model, so
+a bare `models.json` is usable immediately; with no models at all it displays
+as `None`, and headless runs fail before the first turn. Model
 references are `provider/model` or a bare unique id, and each model carries its
 own optional context window and output cap. API keys and header values support
 literals, `$ENV`/`${ENV}` interpolation (`shellexpand`, with unset variables
@@ -123,8 +124,11 @@ and different protocols in one session. `Compat` resolves Pi's defaults from
 the endpoint: `max_tokens` vs `max_completion_tokens`, `system` vs `developer`,
 streaming usage,
 `finish_reason`, `store`, tool-result names, assistant content, and DeepSeek's
-empty `reasoning_content`. `reasoning_content` is replayed automatically when
-present; `tool_choice`/`parallel_tool_calls` are left to request options, so
+empty `reasoning_content`. Normal agent requests carry `agent.thinking`
+(default `medium`) as `reasoning_effort`, but only for a model that declares
+`reasoning`; a non-reasoning model never receives the field. `reasoning_content`
+is replayed automatically when present; `tool_choice`/`parallel_tool_calls` are
+left to request options, so
 the default request omits them. The provider never retries a rejected request
 with fields removed.
 
@@ -175,8 +179,7 @@ for would only cost it a second request.
 ### Images
 
 `imaging.rs` decides what `read` does with an image. It sniffs the format with
-the `image` crate (png, jpeg, gif, webp, bmp, ico, tiff, tga, dds, hdr, exr,
-pnm, qoi, farbfeld - everything the crate decodes in pure Rust), passes the file
+the `image` crate (png, jpeg, gif, webp, bmp, ico), passes the file
 through untouched when its longest edge already fits `image.maxEdge` and the
 format is one providers accept, and otherwise scales it once to that edge with
 the aspect ratio kept: JPEG stays JPEG (quality 85, alpha flattened onto
@@ -209,10 +212,15 @@ neighbouring lines, and encodes the hash in a short alphabet. `read` emits
 `line#anchor|content`; the line number is authoritative and the anchor only
 confirms that the line still has the content the model saw. Identical lines
 therefore share an anchor; collisions are accepted because the hash is a guard,
-not an identity. `patch` validates anchors against one snapshot, applies the
-changes bottom-up, rejects overlapping ranges, and writes nothing unless the
-whole batch is valid. The file is re-read before writing to detect external
-changes. `write` appends to existing files instead of truncating.
+not an identity. `patch` validates anchors against one snapshot, sorts same-file
+changes bottom-up regardless of input order, rejects overlapping ranges, and
+writes nothing unless the whole batch is valid. If the requested line no longer
+holds the anchored content but that anchor occurs elsewhere, the range is
+translated to the new line number (line drift from an insertion); with several
+identical copies the nearest candidate wins, and only an equally close tie stays
+a stale-anchor error because choosing one would be a guess. The file is re-read
+before writing to detect external changes. `write` appends to existing files
+instead of truncating.
 
 A call carries `files: [{path, pos, end, lines}]` - one entry per change, and
 the same path may repeat - so a refactor across files and a rename across
@@ -243,8 +251,10 @@ values.
 ### Compaction
 
 `compact.rs` fires when the latest provider-reported context size reaches
-`compactThreshold` of `contextWindow` (using `total_tokens`, or prompt plus
-completion when a gateway omits the total). It keeps the system prompt and the
+`compactThreshold` of the resolved context window (using `total_tokens`, or
+prompt plus completion when a gateway omits the total). A model without a
+declared window falls back to `config.json`'s `contextWindow`, then to 128000,
+so an incomplete model catalog does not disable compaction. It keeps the system prompt and the
 last `keepRecentTurns` turns and records the summary in a five-section form.
 Orphaned tool results are pruned with their assistant tool calls. After a
 successful compaction the context counter is reset, so stale pre-summary
@@ -379,10 +389,11 @@ replaced, so `installed` always describes a single copy.
 `web_search` runs exactly one backend, picked in `/settings` → web search and
 stored under `[search]` in `config.json` (`SearchConfig`). Each backend has its
 own payload parser as a pure function (`parse_brave`, `parse_tavily`,
-`parse_searxng`, `parse_bing_api`, `parse_bing_html`, `parse_duckduckgo_html`)
+`parse_searxng`, `parse_bing_api`, `parse_bing_rss`, `parse_bing_html`,
+`parse_duckduckgo_html`)
 so the shapes are tested without a network. Brave, Tavily and SearXNG are
-JSON APIs; Bing scrapes its results page until an API key upgrades it to the
-official v7 endpoint; DuckDuckGo scrapes `html.duckduckgo.com`, unwrapping its
+JSON APIs; Bing reads its RSS page until an API key upgrades it to the official
+v7 endpoint; DuckDuckGo scrapes `html.duckduckgo.com`, unwrapping its
 `/l/?uddg=` redirects. A backend that cannot answer says which credential it
 needs instead of silently returning nothing, and `SearchConfig::credential`
 falls back to the documented environment variables when the file is empty.

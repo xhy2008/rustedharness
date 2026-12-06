@@ -4500,8 +4500,8 @@ try {
     state.compactModel = snapshot.compact_model || state.compactModel;
     state.contextTokens = Number(snapshot.context_tokens) || 0;
     state.contextLimit = Number(snapshot.context_limit) || state.contextLimit;
-    state.inputTokens = 0;
-    state.outputTokens = 0;
+    state.inputTokens = Number(snapshot.input_tokens) || 0;
+    state.outputTokens = Number(snapshot.output_tokens) || 0;
     state.costUsd = snapshot.cost_usd == null ? null : Number(snapshot.cost_usd);
     const usage = snapshot.usage;
     state.cacheHitPct = usage && usage.prompt_tokens > 0 && usage.cached_tokens > 0

@@ -50,6 +50,9 @@ pub struct Agent {
     compact_model: RwLock<String>,
     separate_compact: AtomicBool,
     compaction: RwLock<CompactionSettings>,
+    /// Live value of `agent.thinking`; config snapshots are immutable, so the
+    /// settings panel updates this and persists the new level.
+    thinking: RwLock<ThinkingLevel>,
     cancel_token: Mutex<CancellationToken>,
     busy: AtomicBool,
     /// Prompt-cache accounting across turns; also feeds the cache-miss notice.
@@ -79,21 +82,23 @@ struct ResumeData {
 
 impl Agent {
     pub async fn new(
-        config: Config,
+        mut config: Config,
         cwd: PathBuf,
         events: UnboundedSender<HarnessEvent>,
     ) -> Result<Arc<Self>> {
+        config.select_default_model();
         let backend = Self::backend_for(&config)?;
         Self::build(config, cwd, events, backend, None).await
     }
 
     /// Build with a custom backend (tests, custom providers).
     pub async fn with_backend(
-        config: Config,
+        mut config: Config,
         cwd: PathBuf,
         events: UnboundedSender<HarnessEvent>,
         backend: Arc<dyn Backend>,
     ) -> Result<Arc<Self>> {
+        config.select_default_model();
         Self::build(config, cwd, events, backend, None).await
     }
 
@@ -114,6 +119,9 @@ impl Agent {
         if config.model.trim().is_empty() && !meta.agent_model.trim().is_empty() {
             config.model = meta.agent_model.clone();
         }
+        // No configured model and no transcript model: pick the first model
+        // from models.json so a resumed session is usable too.
+        config.select_default_model();
         // Append to the file the session was read from: it may live in a
         // per-project folder and carry pi's `<timestamp>_<id>` name.
         let path = loaded.path.clone();
@@ -154,6 +162,7 @@ impl Agent {
             )));
         }
         let compaction = CompactionSettings::from(&config.agent);
+        let thinking = config.agent.thinking;
         let separate_compact = !config.compact_model.trim().is_empty();
         let show_cache_miss_notices = config.agent.show_cache_miss_notices;
         let rate_limit_retries = config.agent.rate_limit_retries;
@@ -214,7 +223,12 @@ impl Agent {
                 // while the transcript is clearly not empty.
                 if let Some(loaded) = resume.as_ref().map(|r| &r.loaded) {
                     if let Some(usage) = loaded.usage {
-                        tracker.restore(usage, loaded.cost_usd);
+                        tracker.restore(
+                            usage,
+                            loaded.cost_usd,
+                            loaded.input_tokens,
+                            loaded.output_tokens,
+                        );
                     }
                 }
                 Arc::new(tracker)
@@ -224,6 +238,7 @@ impl Agent {
             compact_model: RwLock::new(compact_model),
             separate_compact: AtomicBool::new(separate_compact),
             compaction: RwLock::new(compaction),
+            thinking: RwLock::new(thinking),
             cancel_token: Mutex::new(CancellationToken::new()),
             busy: AtomicBool::new(false),
             cache_watch: Mutex::new(CacheWatch::new()),
@@ -356,6 +371,17 @@ impl Agent {
         Ok(reference)
     }
 
+    pub fn thinking(&self) -> ThinkingLevel {
+        *self.thinking.read().unwrap()
+    }
+
+    pub fn set_thinking(&self, level: ThinkingLevel) -> Result<()> {
+        self.config()
+            .save_setting(&["agent", "thinking"], json!(level))?;
+        *self.thinking.write().unwrap() = level;
+        Ok(())
+    }
+
     pub fn compaction_settings(&self) -> CompactionSettings {
         *self.compaction.read().unwrap()
     }
@@ -473,7 +499,12 @@ impl Agent {
         // disk in step even if they had drifted apart.
         let loaded = crate::session::load_file(&path)?;
         *self.messages.write().unwrap() = loaded.messages;
-        self.usage.reset_to(loaded.usage, loaded.cost_usd);
+        self.usage.reset_to(
+            loaded.usage,
+            loaded.cost_usd,
+            loaded.input_tokens,
+            loaded.output_tokens,
+        );
         self.mission.restore(loaded.mission.clone());
         // A rollback invalidates the cached prompt prefix on purpose, so the
         // next request must not report the re-billed tokens as a miss.
@@ -496,6 +527,8 @@ impl Agent {
             context_tokens,
             context_limit: self.context_limit(),
             usage: self.usage.last(),
+            input_tokens: self.usage.input_tokens(),
+            output_tokens: self.usage.output_tokens(),
             cost_usd: self.usage.total_cost_usd(),
         }
     }
@@ -813,7 +846,7 @@ impl Agent {
                     .resolve_model(&self.agent_model.read().unwrap().clone())
                     .map(|spec| spec.reasoning)
                     .unwrap_or(false),
-                reasoning_effort: None,
+                reasoning_effort: Some(self.thinking()),
                 http_idle_timeout_ms: 0,
             };
 
@@ -1091,8 +1124,8 @@ impl Agent {
             let _ = session.usage(&usage, self.usage.total_cost_usd());
         }
         let _ = self.events.send(HarnessEvent::TokenUsage {
-            input_tokens: usage.prompt_tokens,
-            output_tokens: usage.completion_tokens,
+            input_tokens: self.usage.input_tokens(),
+            output_tokens: self.usage.output_tokens(),
             context_tokens: self.usage.context_tokens(),
             context_limit: self.context_limit(),
             cost_usd: self.usage.total_cost_usd(),
@@ -1250,8 +1283,8 @@ impl Agent {
             dropped_messages: plan.dropped,
         });
         let _ = self.events.send(HarnessEvent::TokenUsage {
-            input_tokens: 0,
-            output_tokens: 0,
+            input_tokens: self.usage.input_tokens(),
+            output_tokens: self.usage.output_tokens(),
             context_tokens: 0,
             context_limit: self.context_limit(),
             cost_usd: self.usage.total_cost_usd(),
@@ -1583,6 +1616,31 @@ mod tests {
         );
     }
 
+    /// The main model has its own thinking level. Pi defaults to medium, and
+    /// Agnes only emits `reasoning_content` when the request asks for it.
+    #[tokio::test]
+    async fn main_requests_carry_the_configured_thinking_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = test_config(dir.path());
+        config.agent.thinking = ThinkingLevel::High;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(Recording {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            requests: std::sync::Mutex::new(Vec::new()),
+        });
+        let agent = Agent::with_backend(config, dir.path().to_path_buf(), tx, backend.clone())
+            .await
+            .unwrap();
+        agent.send("think").await.unwrap();
+        let requests = backend.requests.lock().unwrap().clone();
+        agent.shutdown().await;
+
+        assert_eq!(requests.len(), 2);
+        assert!(requests
+            .iter()
+            .all(|request| request.reasoning_effort == Some(ThinkingLevel::High)));
+    }
+
     #[tokio::test]
     async fn request_prefix_is_stable_across_tool_rounds_and_turns() {
         let dir = tempfile::tempdir().unwrap();
@@ -1701,6 +1759,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_configured_provider_selects_a_model_without_config_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.session.dir = Some(dir.path().join("sessions"));
+        config.lsp.enabled = false;
+        config.mcp.enabled = false;
+        config.providers.insert(
+            "local".into(),
+            crate::config::ProviderConfig {
+                base_url: "http://127.0.0.1:11434/v1".into(),
+                models: vec![crate::config::ModelConfig {
+                    id: "qwen2.5-coder".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let backend = Arc::new(Fake {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let agent = Agent::with_backend(config, dir.path().to_path_buf(), tx, backend)
+            .await
+            .unwrap();
+        assert_eq!(agent.agent_model(), "local/qwen2.5-coder");
+        assert_eq!(agent.compact_model(), "local/qwen2.5-coder");
+        assert_eq!(
+            agent.snapshot().context_limit,
+            crate::config::DEFAULT_CONTEXT_WINDOW,
+            "an unknown model window must still enable the footer and compaction"
+        );
+        agent.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn an_unconfigured_model_is_reported_before_any_request() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = Config::default();
@@ -1763,8 +1856,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(usage_events, vec![(100, 10, 110), (120, 2, 122)]);
-        assert_eq!(agent.snapshot().context_tokens, 122);
+        assert_eq!(usage_events, vec![(100, 10, 110), (220, 12, 122)]);
+        let snapshot = agent.snapshot();
+        assert_eq!(snapshot.context_tokens, 122);
+        assert_eq!(snapshot.input_tokens, 220);
+        assert_eq!(snapshot.output_tokens, 12);
         agent.shutdown().await;
     }
 

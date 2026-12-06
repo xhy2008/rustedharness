@@ -899,8 +899,18 @@ async fn handle_socket(socket: WebSocket, state: Arc<AppState>, resume: Option<S
                     };
                     match cmd_agent.add_model(&new) {
                         Ok(reference) => {
+                            // The wizard's button says "add and select": a model
+                            // that is written to models.json but not selected is
+                            // the configuration error the user just hit.
+                            if let Err(err) = cmd_agent.set_agent_model(&reference) {
+                                let _ = cmd_out.send(client_error(err)).await;
+                                continue;
+                            }
                             let _ = cmd_out
-                                .send(client_notice("info", format!("已添加模型 {reference}")))
+                                .send(client_notice(
+                                    "info",
+                                    format!("已添加并选择模型 {reference}"),
+                                ))
                                 .await;
                             push(&cmd_out, models_event(&cmd_agent)).await;
                             push(&cmd_out, settings_event(&cmd_agent)).await;

@@ -62,9 +62,9 @@ impl WorkspacePathResolver {
         if input.is_empty() {
             return Ok(self.cwd.clone());
         }
-        let raw = Path::new(input);
+        let raw = shell_path(input);
         let joined = if raw.is_absolute() {
-            raw.to_path_buf()
+            raw
         } else {
             self.cwd.join(raw)
         };
@@ -134,6 +134,54 @@ fn normalize_lexically(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// Turn the POSIX paths printed by Git Bash (and MSYS/Cygwin tools) into the
+/// Windows paths they actually name. Without this, `/tmp/x` lexes as
+/// `<current-drive>:\\tmp\\x`, so a file the shell just wrote is reported as
+/// outside every granted root. Other platforms keep their paths untouched.
+fn shell_path(input: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let normalized = input.replace('\\', "/");
+        if normalized == "/tmp" {
+            return std::env::temp_dir();
+        }
+        if let Some(rest) = normalized.strip_prefix("/tmp/") {
+            return std::env::temp_dir().join(rest);
+        }
+        if let Some(rest) = normalized.strip_prefix("/cygdrive/") {
+            return drive_path(rest);
+        }
+        let bytes = normalized.as_bytes();
+        if bytes.len() >= 2 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() {
+            let after_drive = bytes.get(2);
+            if after_drive.is_none() || after_drive == Some(&b'/') {
+                return drive_path(&normalized[1..]);
+            }
+        }
+        PathBuf::from(input)
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(input)
+    }
+}
+
+#[cfg(windows)]
+fn drive_path(input: &str) -> PathBuf {
+    let mut chars = input.chars();
+    let Some(drive) = chars.next() else {
+        return PathBuf::from(input);
+    };
+    if !drive.is_ascii_alphabetic() {
+        return PathBuf::from(input);
+    }
+    let rest: String = chars.collect();
+    let rest = rest.trim_start_matches('/').replace('/', "\\");
+    let mut path = format!("{}:\\", drive.to_ascii_uppercase());
+    path.push_str(&rest);
+    PathBuf::from(path)
 }
 
 fn split_existing_ancestor(path: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
@@ -245,6 +293,28 @@ mod tests {
         let (dir, r) = workspace();
         let p = r.resolve("new/deep/file.txt").unwrap();
         assert!(p.starts_with(dunce::canonicalize(dir.path()).unwrap()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_paths_map_to_windows_paths() {
+        let temp = std::env::temp_dir();
+        assert_eq!(shell_path("/tmp"), temp);
+        assert_eq!(shell_path("/tmp/log.txt"), temp.join("log.txt"));
+        assert_eq!(
+            shell_path("/c/Users/name/file").to_string_lossy(),
+            r"C:\Users\name\file"
+        );
+        assert_eq!(shell_path("/cygdrive/d/work").to_string_lossy(), r"D:\work");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn git_bash_tmp_is_inside_the_granted_temp_root() {
+        let (_d, r) = workspace();
+        let r = r.with_extra_root(std::env::temp_dir());
+        let resolved = r.resolve("/tmp/rhm-probe.txt").unwrap();
+        assert!(resolved.starts_with(dunce::canonicalize(std::env::temp_dir()).unwrap()));
     }
 
     #[cfg(unix)]

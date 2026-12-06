@@ -212,14 +212,26 @@ impl WebTools {
         blocked: &[String],
         search: &SearchConfig,
     ) -> Result<Vec<SearchHit>> {
-        let hits = match search.backend {
-            SearchBackend::Brave => self.search_brave(query, num, search).await?,
-            SearchBackend::Tavily => self.search_tavily(query, num, search).await?,
-            SearchBackend::SearXng => self.search_searxng(query, num, search).await?,
-            SearchBackend::Bing => self.search_bing(query, num, search).await?,
-            SearchBackend::DuckDuckGo => self.search_duckduckgo(query, num).await?,
+        // Domain filters are applied after the backend answers. Fetch a wider
+        // page when one is present, otherwise a result outside the first `num`
+        // hits can never match even though it was the point of the query.
+        let fetch = if allowed.is_empty() && blocked.is_empty() {
+            num
+        } else {
+            // Bing's RSS page starts returning an empty result set when the
+            // count is pushed too high, so widen only up to its normal page.
+            (num * 4).clamp(num, 10)
         };
-        Ok(filter_domains(hits, allowed, blocked))
+        let hits = match search.backend {
+            SearchBackend::Brave => self.search_brave(query, fetch, search).await?,
+            SearchBackend::Tavily => self.search_tavily(query, fetch, search).await?,
+            SearchBackend::SearXng => self.search_searxng(query, fetch, search).await?,
+            SearchBackend::Bing => self.search_bing(query, fetch, search).await?,
+            SearchBackend::DuckDuckGo => self.search_duckduckgo(query, fetch).await?,
+        };
+        let mut hits = filter_domains(hits, allowed, blocked);
+        hits.truncate(num);
+        Ok(hits)
     }
 
     async fn search_brave(
@@ -304,19 +316,41 @@ impl WebTools {
         Ok(parse_bing_api(&value, num))
     }
 
-    /// Keyless Bing: the classic `b_algo` result blocks.
+    /// Keyless Bing. The RSS endpoint is the same search with a stable,
+    /// machine-readable shape; the classic `b_algo` HTML page is kept as a
+    /// second transport because Bing sometimes serves one and not the other.
     async fn search_bing_html(&self, query: &str, num: usize) -> Result<Vec<SearchHit>> {
-        let html = scrape(
-            self.client
-                .get("https://www.bing.com/search")
-                .query(&[("q", query), ("count", &num.to_string())]),
+        let count = num.to_string();
+        let mut hits = Vec::new();
+        if let Ok(xml) = scrape(
+            self.client.get("https://www.bing.com/search").query(&[
+                ("q", query),
+                ("count", count.as_str()),
+                ("format", "rss"),
+                ("mkt", BING_MARKET),
+            ]),
             "bing",
         )
-        .await?;
+        .await
+        {
+            hits = parse_bing_rss(&xml, num);
+        }
+        if hits.is_empty() {
+            let html = scrape(
+                self.client.get("https://www.bing.com/search").query(&[
+                    ("q", query),
+                    ("count", count.as_str()),
+                    ("mkt", BING_MARKET),
+                ]),
+                "bing",
+            )
+            .await?;
+            hits = parse_bing_html(&html, num);
+        }
         scraped(
-            parse_bing_html(&html, num),
+            hits,
             "bing",
-            "its page layout may have changed; set a bing api key in /settings -> web search",
+            "its search page returned no results; set a bing api key in /settings -> web search",
         )
     }
 
@@ -341,6 +375,12 @@ impl WebTools {
 /// A browser user agent, because the keyless result pages refuse anything else.
 const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:132.0) Gecko/20100101 Firefox/132.0";
+
+/// Bing's public page is heavily regionalised. Without a market the same
+/// keyword can return Hong Kong restaurant pages from one IP and unrelated
+/// cached pages from another; `zh-CN` is the market that produced stable
+/// technical results for the primary users of this harness.
+const BING_MARKET: &str = "zh-CN";
 
 /// Send a JSON request and decode the body, naming the backend in every error.
 async fn json_api(request: RequestBuilder, backend: &str) -> Result<Value> {
@@ -531,6 +571,56 @@ fn parse_bing_html(html: &str, num: usize) -> Vec<SearchHit> {
         });
     }
     hits
+}
+
+/// Bing's RSS form (`?format=rss`) is the same result set without the layout.
+fn parse_bing_rss(xml: &str, num: usize) -> Vec<SearchHit> {
+    let item_re = Regex::new(r"(?is)<item>(.*?)</item>").unwrap();
+    let field = |block: &str, tag: &str| -> Option<String> {
+        Regex::new(&format!(r"(?is)<{tag}>(.*?)</{tag}>"))
+            .ok()?
+            .captures(block)
+            .map(|capture| xml_value(&capture[1]))
+    };
+    let mut hits = Vec::new();
+    for item in item_re.captures_iter(xml) {
+        if hits.len() >= num {
+            break;
+        }
+        let block = &item[1];
+        let Some(url) = field(block, "link") else {
+            continue;
+        };
+        if !(url.starts_with("http://") || url.starts_with("https://")) {
+            continue;
+        }
+        let title = field(block, "title")
+            .map(|text| strip_tags(&text))
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        hits.push(SearchHit {
+            title,
+            url,
+            snippet: field(block, "description")
+                .map(|text| strip_tags(&text))
+                .unwrap_or_default(),
+            source: "bing".into(),
+            published: field(block, "pubDate"),
+        });
+    }
+    hits
+}
+
+/// Text inside an RSS element, including a CDATA wrapper.
+fn xml_value(raw: &str) -> String {
+    let text = raw.trim();
+    let text = text
+        .strip_prefix("<![CDATA[")
+        .and_then(|text| text.strip_suffix("]]>"))
+        .unwrap_or(text);
+    html_unescape(text)
 }
 
 fn parse_duckduckgo_html(html: &str, num: usize) -> Vec<SearchHit> {
@@ -821,6 +911,20 @@ mod tests {
         assert_eq!(hits[0].snippet, "First snippet");
         assert_eq!(hits[1].url, "https://example.com/two");
         assert_eq!(parse_bing_html(bing, 1).len(), 1, "num caps the list");
+
+        let rss = r#"<rss><channel>
+            <item><title><![CDATA[One &amp; Only]]></title>
+                <link>https://example.com/one</link>
+                <description>First &lt;b&gt;snippet&lt;/b&gt;</description>
+                <pubDate>Wed, 02 Dec 2026 17:10:00 GMT</pubDate></item>
+            <item><title>Two</title><link>https://example.com/two</link></item>
+        </channel></rss>"#;
+        let hits = parse_bing_rss(rss, 5);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "One & Only");
+        assert_eq!(hits[0].snippet, "First snippet");
+        assert_eq!(hits[0].url, "https://example.com/one");
+        assert_eq!(parse_bing_rss(rss, 1).len(), 1);
 
         let ddg = r##"<div class="result">
             <a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fx%3Fa%3D1&amp;rut=abc">Title X</a>

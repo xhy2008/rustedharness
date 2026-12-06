@@ -12,7 +12,7 @@ use crate::tools::{parse_args, schema_of, Tool, ToolContext, ToolOutput};
 pub struct WebSearchArgs {
     /// Search query.
     pub query: String,
-    /// Number of results (1–10).
+    /// Number of results (1–10); omit for 10.
     #[serde(default)]
     pub num_results: Option<usize>,
     #[serde(default)]
@@ -30,9 +30,9 @@ impl Tool for WebSearchTool {
     }
 
     fn description(&self) -> String {
-        "Search the web. Returns title, URL and snippet per hit. \
-         `allowed_domains`/`blocked_domains` filter by hostname. `read` takes a URL for \
-         the whole page."
+        "Search the web (10 results by default). Returns title, URL and snippet per hit. \
+         `allowed_domains`/`blocked_domains` filter by hostname, so a filtered search may \
+         return fewer than requested. `read` takes a URL for the whole page."
             .to_string()
     }
 
@@ -63,7 +63,7 @@ impl Tool for WebSearchTool {
                 ..Default::default()
             });
         }
-        let num = args.num_results.unwrap_or(5).clamp(1, 10);
+        let num = args.num_results.unwrap_or(10).clamp(1, 10);
         let allowed = args.allowed_domains.unwrap_or_default();
         let blocked = args.blocked_domains.unwrap_or_default();
         let search = &ctx.config.search;

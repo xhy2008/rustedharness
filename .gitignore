@@ -10,3 +10,6 @@ Thumbs.db
 
 # WorkBuddy session data
 .workbuddy/
+
+# Tauri regenerates ability schemas on every desktop build.
+/crates/gui/gen/

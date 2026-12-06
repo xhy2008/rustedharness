@@ -5,9 +5,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "rustedharness-web"
+path = "src/main.rs"
+
 [dependencies]
 anyhow.workspace = true
 axum.workspace = true
+clap.workspace = true
 base64.workspace = true
 dunce.workspace = true
 futures-util.workspace = true
@@ -23,3 +28,6 @@ webbrowser.workspace = true
 async-trait.workspace = true
 tempfile.workspace = true
 tokio-util.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true

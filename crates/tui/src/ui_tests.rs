@@ -390,6 +390,59 @@ fn streaming_blocks_open_themselves_and_fold_on_completion() {
     assert!(!app.entries[tool].expanded, "a finished tool folds");
 }
 
+/// The final `AssistantMessage` repeats the reasoning the stream already
+/// delivered. It must not append a second thinking block for the same turn.
+#[test]
+fn final_message_does_not_duplicate_streamed_reasoning() {
+    let mut app = demo_app();
+    app.entries.clear();
+
+    app.on_harness_event(HarnessEvent::AssistantReasoning {
+        text: "look first".into(),
+    });
+    app.on_harness_event(HarnessEvent::AssistantDelta {
+        text: "Done.".into(),
+    });
+    app.on_harness_event(HarnessEvent::AssistantMessage {
+        content: "Done.".into(),
+        reasoning: Some("look first".into()),
+    });
+
+    let blocks: Vec<_> = app
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == EntryKind::Reasoning)
+        .collect();
+    assert_eq!(blocks.len(), 1, "one turn has one thinking block");
+    assert_eq!(blocks[0].body, "look first");
+}
+
+/// A provider that returns the whole reply at once (no reasoning deltas) still
+/// gets a foldable thinking block when the message carries reasoning.
+#[test]
+fn reasoning_on_a_final_message_still_makes_a_block() {
+    let mut app = demo_app();
+    app.entries.clear();
+
+    app.on_harness_event(HarnessEvent::AssistantMessage {
+        content: "answer".into(),
+        reasoning: Some("thought".into()),
+    });
+
+    assert_eq!(app.entries.len(), 2);
+    assert!(app.entries[0].kind == EntryKind::Reasoning);
+    assert_eq!(app.entries[0].body, "thought");
+    assert!(!app.entries[0].expanded, "finished reasoning is folded");
+    assert!(app.entries[1].kind == EntryKind::Assistant);
+
+    let json = dump(&mut app, 100, 20);
+    let screen: String = (0..20)
+        .map(|row| row_text(&json, row))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(screen.contains("thinking"), "{screen}");
+}
+
 #[test]
 fn compaction_settings_explain_the_disabled_strip_option() {
     let mut app = demo_app();
@@ -1268,13 +1321,15 @@ fn resuming_restores_the_token_and_context_meters() {
             cached_tokens: 1_100,
             cost_usd: Some(0.004),
         }),
+        input_tokens: 31_240,
+        output_tokens: 4_180,
         cost_usd: Some(0.42),
     });
 
     assert_eq!(app.context_tokens, 12_345, "context meter");
     assert_eq!(app.context_limit, 200_000);
-    assert_eq!(app.input_tokens, 1_200, "prompt tokens");
-    assert_eq!(app.output_tokens, 80, "completion tokens");
+    assert_eq!(app.input_tokens, 31_240, "session prompt tokens");
+    assert_eq!(app.output_tokens, 4_180, "session completion tokens");
     assert_eq!(app.cache_hit_pct, Some(91), "cache ratio");
     assert_eq!(app.cost_usd, Some(0.42), "cost is the session total");
 }

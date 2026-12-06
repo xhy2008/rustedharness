@@ -14,7 +14,9 @@ anyhow.workspace = true
 clap.workspace = true
 rustedharness-core.workspace = true
 rustedharness-tui.workspace = true
-rustedharness-web.workspace = true
 serde_json.workspace = true
 shell-words.workspace = true
 tokio.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
